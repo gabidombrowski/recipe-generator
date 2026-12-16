@@ -66,13 +66,52 @@ terraform output -raw tunnel_token             # → server .env as CLOUDFLARE_T
 State contains the tunnel secret and is gitignored. For anything beyond one
 laptop, uncomment the remote backend in `infra/versions.tf`.
 
+## Monitoring
+
+Prometheus, Grafana and the eval-metrics feed run as containers next to the pm2
+app, from `docker-compose.monitoring.yml`. The app itself stays under pm2. All
+three use host networking and bind to `127.0.0.1` only, so nothing new is
+reachable from the internet.
+
+Every deploy copies the config to `APP_PATH/monitoring/`, along with the newest
+eval report from `main`, and runs `docker compose up -d`. Until the server is
+ready the step skips with a warning instead of failing. To get it ready, once:
+
+```bash
+# on the server
+curl -fsSL https://get.docker.com | sh     # or your distro's docker + compose plugin
+sudo usermod -aG docker "$USER"            # the deploy user; log in again after
+echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -base64 24)" >> "$APP_PATH/.env"
+```
+
+Then redeploy, or start it by hand from `APP_PATH/monitoring` with
+`docker compose -f docker-compose.monitoring.yml up -d`.
+
+**Viewing it.** From your own machine, then open http://localhost:3001 and sign
+in as `admin` with that password:
+
+```bash
+ssh -L 3001:127.0.0.1:3001 -L 9090:127.0.0.1:9090 <user>@<server>
+```
+
+Ports 9090 (Prometheus), 3001 (Grafana) and 9466 (eval feed) can be changed with
+`PROMETHEUS_PORT`, `GRAFANA_PORT` and `EVAL_METRICS_PORT` in `.env` if something
+on the host already uses them. A changed eval or metrics port also needs
+changing in `observability/prometheus.host.yml`.
+
+The alert rules in `observability/alerts.yml` are evaluated and shown in
+Prometheus, but nothing sends them anywhere: there is no Alertmanager. The
+stack uses about 200 to 300 MB of memory.
+
 ## Container alternative
 
 `docker-compose.yml` runs the whole stack — app, cloudflared, Prometheus,
 Grafana, and the eval-metrics file server — with a named volume at `DB_PATH` and
 `restart: unless-stopped`. Nothing publishes a host port; Grafana and Prometheus
 bind to loopback for access over an SSH tunnel. Use this on a host where you'd
-rather have containers than pm2.
+rather have containers than pm2. It needs Cloudflare to host the domain's DNS,
+and `infra/`'s Access policy admits one email address, so add the others before
+inviting anyone.
 
 The image is ~780 MB, most of it `onnxruntime-node` for local embeddings. Drop
 `onnxruntime-node` from `outputFileTracingIncludes` in `next.config.ts` to save

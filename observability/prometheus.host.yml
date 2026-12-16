@@ -1,0 +1,26 @@
+# Prometheus for docker-compose.monitoring.yml: the app runs under pm2 and
+# everything shares the host network, so targets are loopback addresses
+# rather than compose service names. Otherwise the same as prometheus.yml.
+#
+# Prometheus does not expand environment variables here: if METRICS_PORT or
+# EVAL_METRICS_PORT is changed in the server's .env, change it here too.
+
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # The app's OpenTelemetry exporter, inside the pm2 process. `up` on this job
+  # is also the liveness signal the alert watches.
+  - job_name: recipe-generator
+    static_configs:
+      - targets: ["127.0.0.1:9464"]
+
+  - job_name: recipe-generator-evals
+    scrape_interval: 5m
+    metrics_path: /eval-metrics.prom
+    static_configs:
+      - targets: ["127.0.0.1:9466"]

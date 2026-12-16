@@ -12,7 +12,7 @@ groups:
       # for waking anyone up.
       - alert: NutritionAppNeedsAttention
         expr: |
-          up{job="recipe-generator-health"} == 0
+          up{job="recipe-generator"} == 0
             or
           increase(scheduler_runs_total{status="failed"}[1h]) > 0
         for: 5m
@@ -21,7 +21,7 @@ groups:
         annotations:
           summary: "Nutrition app is down or the weekly scheduler failed"
           description: >-
-            Either /healthz has been unreachable for 5 minutes, or a scheduler
+            Either the app has been unreachable for 5 minutes, or a scheduler
             run reported status=failed in the last hour. Check
-            `docker compose logs app` (or `pm2 logs recipe-generator`) and the
+            `pm2 logs recipe-generator` (or `docker compose logs app`) and the
             Scheduler runs panel on the weekly plan page.

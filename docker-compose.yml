@@ -21,6 +21,10 @@ services:
       AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:?AUTH_GITHUB_SECRET is required}
       AUTH_URL: ${AUTH_URL:?AUTH_URL is required}
       ALLOWED_GITHUB_ID: ${ALLOWED_GITHUB_ID:?ALLOWED_GITHUB_ID is required}
+      # Who owns the data from before per-user rows, and who besides the owner
+      # may use the API key. See .env.example.
+      OWNER_GITHUB_ID: ${OWNER_GITHUB_ID:-}
+      AI_GITHUB_IDS: ${AI_GITHUB_IDS:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # Reachable from Prometheus on the compose network, and nowhere else.
       METRICS_HOST: 0.0.0.0
@@ -70,6 +74,7 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
+      PROMETHEUS_URL: http://prometheus:9090
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
