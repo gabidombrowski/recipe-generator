@@ -73,8 +73,8 @@ export const generationRouter = router({
    * already gate on, but it now means *available*: a key is set and AI is
    * switched on in Settings. `reason` says which one is missing.
    */
-  available: protectedProcedure.query(() => {
-    const ai = aiStatus();
+  available: protectedProcedure.query(({ ctx }) => {
+    const ai = aiStatus(ctx.userId);
     return { configured: ai.available, reason: ai.reason };
   }),
 
@@ -83,9 +83,9 @@ export const generationRouter = router({
   // ---------------------------------------------------------------------------
 
   /** Which configured cuisines have no recipe, plus any run in progress. */
-  libraryCoverage: protectedProcedure.query(() => ({
-    uncovered: uncoveredCuisines(),
-    status: getLibraryFillStatus(),
+  libraryCoverage: protectedProcedure.query(({ ctx }) => ({
+    uncovered: uncoveredCuisines(ctx.userId),
+    status: getLibraryFillStatus(ctx.userId),
   })),
 
   /**
@@ -95,12 +95,12 @@ export const generationRouter = router({
    * a couple of dozen sequential model calls, and holding an HTTP request open
    * for it would time out long before it finished.
    */
-  fillLibrary: protectedProcedure.mutation(() => startLibraryFill()),
+  fillLibrary: protectedProcedure.mutation(({ ctx }) => startLibraryFill(ctx.userId)),
 
   generate: protectedProcedure
     .input(generateInputSchema)
     .mutation(async ({ ctx, input, signal }) => {
-      const ai = aiStatus();
+      const ai = aiStatus(ctx.userId);
       if (!ai.available) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
@@ -111,7 +111,7 @@ export const generationRouter = router({
       // Each generation costs real money; a runaway client must not be able to
       // run up a bill.
       const limit = rateLimit(
-        `generate:${ctx.session.user?.id ?? "unknown"}`,
+        `generate:${ctx.userId}`,
         RATE_LIMITS.generation,
       );
       if (!limit.ok) {
@@ -121,14 +121,14 @@ export const generationRouter = router({
         });
       }
 
-      const profile = getProfile();
+      const profile = getProfile(ctx.userId);
       const trainingDay = input.targetDate
         ? isTrainingDay(profile, dayOfWeekFor(input.targetDate))
         : true;
 
       // Retrieve exemplars that resemble the request rather than arbitrary
       // favourites — the retrieval is what makes few-shot prompting useful here.
-      const favorites = listRecipes().filter((r) => r.favorite);
+      const favorites = listRecipes(ctx.userId).filter((r) => r.favorite);
       const query = [input.cuisine, input.mealType, input.note]
         .filter(Boolean)
         .join(" ");
@@ -138,8 +138,8 @@ export const generationRouter = router({
       // half, and running it twice bought nothing.
       const queryVector = await embedQuery(query);
       const [exemplars, contextNotes] = await Promise.all([
-        similarFavorites(query, favorites, 3, queryVector),
-        similarContext(query, 3, queryVector),
+        similarFavorites(ctx.userId, query, favorites, 3, queryVector),
+        similarContext(ctx.userId, query, 3, queryVector),
       ]);
 
       try {
@@ -148,8 +148,8 @@ export const generationRouter = router({
           {
             profile,
             trainingDay,
-            excluded: excludedLower(),
-            config: getDietaryConfig(),
+            excluded: excludedLower(ctx.userId),
+            config: getDietaryConfig(ctx.userId),
             exemplars,
             contextNotes,
           },
@@ -159,7 +159,7 @@ export const generationRouter = router({
           { signal },
         );
 
-        const recipe = insertRecipe(result.recipe, {
+        const recipe = insertRecipe(ctx.userId, result.recipe, {
           source: "ai",
           promptHash: result.promptHash,
           modelString: result.modelString,
@@ -175,9 +175,10 @@ export const generationRouter = router({
         // recipe nowhere, reported success, and left the grocery list empty —
         // the same silent no-op that `setMealSource` had.
         if (input.targetDate) {
-          const meal = input.targetMeal ?? getSettings().mainMeal;
-          const existing = getSlot(input.targetDate, meal);
+          const meal = input.targetMeal ?? getSettings(ctx.userId).mainMeal;
+          const existing = getSlot(ctx.userId, input.targetDate, meal);
           writeSlots(
+            ctx.userId,
             [
               {
                 date: input.targetDate,
@@ -203,7 +204,7 @@ export const generationRouter = router({
           recipe,
           assignedTo: input.targetDate ?? null,
           assignedMeal: input.targetDate
-            ? (input.targetMeal ?? getSettings().mainMeal)
+            ? (input.targetMeal ?? getSettings(ctx.userId).mainMeal)
             : null,
           costUsd: result.costUsd,
           attempts: result.attempts,
@@ -229,7 +230,7 @@ export const generationRouter = router({
         .object({ recipeId: z.number().int().positive().optional() })
         .default({}),
     )
-    .query(({ input }) => listFeedback(input.recipeId)),
+    .query(({ ctx, input }) => listFeedback(ctx.userId, input.recipeId)),
 
   submitFeedback: protectedProcedure
     .input(
@@ -239,9 +240,13 @@ export const generationRouter = router({
         reason: z.string().max(2000).default(""),
       }),
     )
-    .mutation(({ input }) =>
-      addFeedback(input.recipeId, input.verdict, input.reason),
-    ),
+    .mutation(({ ctx, input }) => {
+      const feedback = addFeedback(ctx.userId, input.recipeId, input.verdict, input.reason);
+      if (!feedback) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "No such recipe." });
+      }
+      return feedback;
+    }),
 
   /**
    * Turns a rejection into an eval fixture.
@@ -252,8 +257,8 @@ export const generationRouter = router({
    */
   promoteToFixture: protectedProcedure
     .input(z.object({ feedbackId: z.number().int().positive() }))
-    .mutation(({ input }) => {
-      const feedback = getFeedback(input.feedbackId);
+    .mutation(({ ctx, input }) => {
+      const feedback = getFeedback(ctx.userId, input.feedbackId);
       if (!feedback) {
         throw new TRPCError({
           code: "NOT_FOUND",
@@ -261,7 +266,7 @@ export const generationRouter = router({
         });
       }
 
-      const recipe = getRecipe(feedback.recipeId);
+      const recipe = getRecipe(ctx.userId, feedback.recipeId);
       if (!recipe) {
         throw new TRPCError({
           code: "NOT_FOUND",
@@ -277,7 +282,7 @@ export const generationRouter = router({
           cuisine: recipe.cuisine,
           maxCookMinutes: recipe.cookMinutes,
         },
-        excluded: excludedLower(),
+        excluded: excludedLower(ctx.userId),
         origin: {
           promotedFromFeedbackId: input.feedbackId,
           rejectedRecipeName: recipe.name,
@@ -292,7 +297,7 @@ export const generationRouter = router({
         `${JSON.stringify(fixture, null, 2)}\n`,
         "utf8",
       );
-      markPromoted(input.feedbackId);
+      markPromoted(ctx.userId, input.feedbackId);
 
       log.info({ filename }, "promoted rejection to eval fixture");
       return { filename };

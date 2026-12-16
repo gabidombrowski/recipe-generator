@@ -35,11 +35,25 @@ export async function mintSession() {
     process.exit(1);
   }
 
-  const accountId = env.ALLOWED_GITHUB_ID?.split(",")[0]?.trim();
-  if (!accountId) {
-    console.error(
-      "ALLOWED_GITHUB_ID is not set in .env — the allowlist would reject every identity.",
-    );
+  // The ids from GITHUB_USERS (roles dropped), or from the old
+  // ALLOWED_GITHUB_ID while GITHUB_USERS is unset — the same precedence as
+  // `src/server/identity.ts`, which validates the value properly at startup.
+  const unquote = (v) => v.trim().replace(/^(["'])(.*)\1$/, "$2");
+  const users = unquote(env.GITHUB_USERS ?? "");
+  const key = users ? "GITHUB_USERS" : "ALLOWED_GITHUB_ID";
+  const allowed = (users || unquote(env.ALLOWED_GITHUB_ID ?? ""))
+    .split(",")
+    .map((entry) => entry.split(":")[0].trim())
+    .filter(Boolean);
+  if (allowed.length === 0) {
+    console.error("GITHUB_USERS is not set in .env — the allowlist would reject every identity.");
+    process.exit(1);
+  }
+  // `DEV_AS=<id>` signs in as another listed person, to check that each sees
+  // only their own data. The default is the first id, as before.
+  const accountId = env.DEV_AS?.trim() || allowed[0];
+  if (!allowed.includes(accountId)) {
+    console.error(`DEV_AS=${accountId} is not in ${key}; sign-in would be refused.`);
     process.exit(1);
   }
 

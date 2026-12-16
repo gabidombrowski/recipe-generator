@@ -2,6 +2,7 @@ import { addDays, type IsoDate } from "~/lib/days";
 import { planPortions, slotKey, type ServingSlot } from "~/lib/servings";
 import { type Profile, type Settings } from "~/lib/schemas";
 import { getWeekSlots } from "~/server/db/queries";
+import { type UserId } from "~/server/identity";
 import { deriveSlotRoles } from "~/server/scheduler/rules";
 
 /**
@@ -15,6 +16,7 @@ import { deriveSlotRoles } from "~/server/scheduler/rules";
  * the same fallback every other plan view uses.
  */
 export function weekPortions(
+  userId: UserId,
   weekStart: IsoDate,
   profile: Pick<Profile, "cookDays" | "assemblyDays">,
   settings: Pick<Settings, "plannedMeals" | "mainMeal" | "mealServings">,
@@ -24,7 +26,7 @@ export function weekPortions(
 
   for (const start of [addDays(weekStart, -7), weekStart, addDays(weekStart, 7)]) {
     const stored = new Map(
-      getWeekSlots(start).map((s) => [slotKey(s.date, s.meal), s]),
+      getWeekSlots(userId, start).map((s) => [slotKey(s.date, s.meal), s]),
     );
     for (const derived of deriveSlotRoles(start, profile, {
       meals: settings.plannedMeals,

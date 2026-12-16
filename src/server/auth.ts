@@ -2,14 +2,16 @@ import NextAuth from "next-auth";
 import GitHub from "next-auth/providers/github";
 import { isSecureOrigin, sessionCookieName } from "./auth-cookie";
 import { resolveRedirect } from "./auth-redirect";
+import { checkToken } from "./auth-token";
+import { allowedGitHubIds } from "./identity";
 
 /**
  * Authentication.
  *
- * This is a single-user app, and the auth model says so plainly: OAuth proves
- * *who* you are, and a one-entry allowlist decides whether that is the one
- * person allowed in. There is no user table, no roles and no invitations,
- * because there is no second user.
+ * OAuth proves *who* you are, and a short allowlist decides whether that is
+ * someone allowed in. There is no user table, no roles and no invitations:
+ * each allowed person's GitHub id is the key on every row they own (see
+ * `identity.ts` and `db/schema.ts`), and their data is created on first use.
  *
  * In the current deployment — a reverse proxy on a shared host — this
  * allowlist is the *only* gate, so it is written to stand alone. `infra/`
@@ -44,10 +46,7 @@ const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
  * Find yours with: curl -s https://api.github.com/users/<username> | jq .id
  */
 function allowlistedGitHubIds(): string[] {
-  return (process.env.ALLOWED_GITHUB_ID ?? "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean);
+  return allowedGitHubIds();
 }
 
 /**
@@ -109,7 +108,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
   callbacks: {
     /**
-     * The allowlist. An empty `ALLOWED_GITHUB_ID` denies everyone rather than
+     * The allowlist. An empty `GITHUB_USERS` denies everyone rather than
      * admitting everyone — a misconfigured deploy should lock its owner out,
      * not open the door. Each refusal says which of the three it was, because
      * a bare "AccessDenied" is indistinguishable from a broken config.
@@ -117,7 +116,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     signIn({ profile, user }) {
       const allowed = allowlistedGitHubIds();
       if (allowed.length === 0) {
-        console.warn("[auth] denied: ALLOWED_GITHUB_ID is unset or empty");
+        console.warn("[auth] denied: GITHUB_USERS is unset, empty or invalid");
         return false;
       }
 
@@ -142,16 +141,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       return true;
     },
 
-    /**
-     * `token.sub` already carries the account id, set by Auth.js from the
-     * provider's user mapping. The email is copied across only when there is
-     * one — it is now decoration rather than identity, and an account with a
-     * private address has none.
-     */
+    /** Re-checks the allowlist on every request — see `auth-token.ts`. */
     jwt({ token, profile }) {
-      if (profile?.id) token.sub = String(profile.id);
-      if (profile?.email) token.email = profile.email;
-      return token;
+      return checkToken(token, profile);
     },
 
     session({ session, token }) {

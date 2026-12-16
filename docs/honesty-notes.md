@@ -1,10 +1,10 @@
 # Honesty notes
 
-- **This is a single-user app, so the threat model is mostly hypothetical.**
-  The red-team eval fixtures and the guideline input validator demonstrate a
-  methodology — untrusted text must not become instructions — rather than
-  defending against a real adversary. There is one user, and they are not
-  attacking themselves. The methodology is the point: it is what you would want
+- **This is an invite-only app for a handful of people, so the threat model is
+  mostly hypothetical.** The red-team eval fixtures and the guideline input
+  validator demonstrate a methodology — untrusted text must not become
+  instructions — rather than defending against a real adversary. Everyone
+  signed in was let in by the owner, and each sees only their own data. The methodology is the point: it is what you would want
   already in place before this pattern went anywhere multi-tenant, and the
   guideline field is a genuine text-box-to-system-prompt path, which is exactly
   the shape that bites people in real products.

@@ -19,8 +19,20 @@ export async function register(): Promise<void> {
   const { seedDatabase } = await import("./server/db/seed");
   const { registerScheduler } = await import("./server/scheduler/cron");
   const { loggerFor } = await import("./server/logger");
+  const { identityConfig } = await import("./server/identity");
 
   const log = loggerFor("bootstrap");
+
+  // Who may sign in and who owns what, checked before anything touches the
+  // database. An invalid GITHUB_USERS throws here and the process does not
+  // start: the deploy's health check then fails loudly, instead of the app
+  // running with an allowlist it had to guess at.
+  const identity = identityConfig();
+  for (const warning of identity.warnings) log.warn(warning);
+  log.info(
+    { source: identity.source, users: identity.users.length, owner: identity.owner, ai: identity.ai },
+    "github users loaded",
+  );
 
   startTelemetry();
 
@@ -33,9 +45,15 @@ export async function register(): Promise<void> {
       usedLocalSeed: seed.usedLocalSeed,
       recipesCreated: seed.recipesCreated,
       pantryCreated: seed.pantryCreated,
+      usersSeeded: seed.usersSeeded,
+      legacyRowsClaimed: seed.legacyRowsClaimed,
     },
     "database ready",
   );
+  if (!identity.owner) {
+    // Data from before per-user rows stays hidden until someone owns it.
+    log.warn("no owner in GITHUB_USERS; any data from before per-user accounts stays unclaimed");
+  }
 
   registerScheduler();
 }

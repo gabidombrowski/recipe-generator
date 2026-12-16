@@ -5,6 +5,8 @@ import { vi } from "vitest";
 import type * as Config from "~/server/db/config";
 import type * as Queries from "~/server/db/queries";
 import type * as State from "~/server/db/state";
+import type * as Notes from "~/server/notes";
+import { type UserId } from "~/server/identity";
 
 /**
  * A real database and a real tRPC caller, for testing the request path.
@@ -25,10 +27,16 @@ import type * as State from "~/server/db/state";
  *
  * A temp file rather than `:memory:`, so sqlite-vec and the WAL settings behave
  * as they do in production. The point is to test the real thing.
+ *
+ * **Data is per user.** `h.db`, `h.state` and `h.config` act as the test
+ * account, with the user id already filled in, so a test reads like the user it
+ * is about. `h.asUser(id)` gives the same view, and a caller, as anyone else.
  */
 
 /** A GitHub account id is numeric, so the fixture looks like one. */
 export const TEST_ACCOUNT_ID = "1000001";
+/** A second allowed person, for proving one user never sees another's rows. */
+export const OTHER_ACCOUNT_ID = "2000002";
 
 /**
  * Stubs Auth.js, which cannot load in a Node test environment.
@@ -59,16 +67,46 @@ const MUTABLE_TABLES = [
   "pantry_staples",
   "recipe_embeddings",
   "recipes",
+  "context_chunks",
+  "context_notes",
   "settings",
   "profile",
 ] as const;
 
-export interface Harness {
-  /** Calls procedures exactly as the HTTP layer does, guards included. */
+/** Exports that take no user id, left as they are. */
+const UNSCOPED = new Set(["configHash", "listUserIds"]);
+
+/** A module's functions with the leading `userId` already supplied. */
+export type Bound<M> = {
+  [K in keyof M]: K extends "configHash" | "listUserIds"
+    ? M[K]
+    : M[K] extends (userId: UserId, ...rest: infer A) => infer R
+      ? (...rest: A) => R
+      : M[K];
+};
+
+function bind<M extends object>(module: M, userId: UserId): Bound<M> {
+  return new Proxy(module, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      if (typeof value !== "function" || UNSCOPED.has(String(key))) return value;
+      return (...rest: unknown[]) =>
+        (value as (...args: unknown[]) => unknown)(userId, ...rest);
+    },
+  }) as Bound<M>;
+}
+
+export interface UserView {
   caller: Awaited<ReturnType<typeof buildCaller>>;
-  db: typeof Queries;
-  state: typeof State;
-  config: typeof Config;
+  db: Bound<typeof Queries>;
+  state: Bound<typeof State>;
+  config: Bound<typeof Config>;
+  notes: Bound<typeof Notes>;
+}
+
+export interface Harness extends UserView {
+  /** The same view as another user. `caller` goes through the real guard. */
+  asUser: (userId: UserId) => Promise<UserView>;
   /** Truncates and re-seeds. Call between tests. */
   reset: () => void;
   cleanup: () => void;
@@ -87,6 +125,10 @@ async function buildCaller(id: string) {
 export async function createHarness(options: { accountId?: string } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), "recipe-harness-"));
   vi.stubEnv("DB_PATH", join(dir, "test.db"));
+  const accountId = options.accountId ?? TEST_ACCOUNT_ID;
+  // The test account owns the data and both accounts may sign in, so the
+  // boot-time seeding creates rows for each of them on every reset.
+  vi.stubEnv("GITHUB_USERS", `${accountId}:owner,${OTHER_ACCOUNT_ID}`);
   vi.resetModules();
 
   const { runMigrations } = await import("~/server/db/migrate");
@@ -118,11 +160,23 @@ export async function createHarness(options: { accountId?: string } = {}): Promi
 
   reset();
 
-  return {
-    caller: await buildCaller(options.accountId ?? TEST_ACCOUNT_ID),
+  const modules = {
     db: await import("~/server/db/queries"),
     state: await import("~/server/db/state"),
     config: await import("~/server/db/config"),
+    notes: await import("~/server/notes"),
+  };
+  const asUser = async (userId: UserId): Promise<UserView> => ({
+    caller: await buildCaller(userId),
+    db: bind(modules.db, userId),
+    state: bind(modules.state, userId),
+    config: bind(modules.config, userId),
+    notes: bind(modules.notes, userId),
+  });
+
+  return {
+    ...(await asUser(accountId)),
+    asUser,
     reset,
     cleanup: () => {
       vi.unstubAllEnvs();

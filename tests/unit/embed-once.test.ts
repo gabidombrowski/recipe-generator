@@ -134,7 +134,12 @@ describe("embedding the retrieval query", () => {
     h.state.updateSettings({ ...h.state.getSettings(), aiNovelRecipesPerWeek: 2 });
     const { runWeeklyGeneration } = await import("~/server/scheduler/run");
 
-    await runWeeklyGeneration({ weekStart: "2026-03-01", force: true, trigger: "manual" });
+    await runWeeklyGeneration({
+      userId: TEST_ACCOUNT_ID,
+      weekStart: "2026-03-01",
+      force: true,
+      trigger: "manual",
+    });
 
     // The run embeds nothing but its per-slot queries, so the model's whole
     // history should be one entry per generated recipe, in order.

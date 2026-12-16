@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { eq } from "drizzle-orm";
 import { db } from "./index";
 import { runMigrations } from "./migrate";
+import { claimLegacyRows } from "./owner";
 import { insertRecipeIfAbsent } from "./recipes";
 import { SEED_PANTRY_STAPLES, SEED_RECIPES } from "./seed-data";
 import { pantryStaples, profile, settings } from "./schema";
@@ -11,6 +13,7 @@ import {
   type LocalSeed,
   localSeedSchema,
 } from "~/lib/schemas";
+import { allowedGitHubIds, ownerGitHubId, type UserId } from "~/server/identity";
 
 /**
  * Seeding, and the local-values escape hatch.
@@ -20,6 +23,11 @@ import {
  * exists, its values are applied instead and setup is marked complete — so the
  * owner of the repo skips the wizard without a single personal number ever
  * reaching a commit.
+ *
+ * Seeding is per user. Each allowed person gets their own profile, settings,
+ * starter recipes and pantry the first time they are seen; only the owner
+ * (the `:owner` in `GITHUB_USERS`) gets `seed.local.json`, because it holds the owner's
+ * numbers.
  */
 
 export const LOCAL_SEED_FILENAME = "seed.local.json";
@@ -58,18 +66,19 @@ export function readLocalSeed(cwd = process.cwd()): LocalSeed | null {
 }
 
 /**
- * Idempotent. Safe to run on every boot: singletons are only created if
- * missing, and recipes and staples are matched by unique name.
+ * Creates one user's rows if they are missing. Idempotent: the profile and
+ * settings rows are only created when absent, and recipes and staples are
+ * matched by name within this user's own rows.
  */
-export function seedDatabase(cwd = process.cwd()): SeedResult {
-  const localSeed = readLocalSeed(cwd);
-
-  const hasProfile = db.query.profile.findFirst().sync();
+export function seedUser(userId: UserId, localSeed: LocalSeed | null): SeedResult {
+  const hasProfile = db.query.profile
+    .findFirst({ where: eq(profile.userId, userId) })
+    .sync();
   if (!hasProfile) {
     const p = localSeed ?? DEFAULT_PROFILE;
     db.insert(profile)
       .values({
-        id: 1,
+        userId,
         weightKg: p.weightKg,
         heightCm: p.heightCm,
         age: p.age,
@@ -85,12 +94,14 @@ export function seedDatabase(cwd = process.cwd()): SeedResult {
       .run();
   }
 
-  const hasSettings = db.query.settings.findFirst().sync();
+  const hasSettings = db.query.settings
+    .findFirst({ where: eq(settings.userId, userId) })
+    .sync();
   if (!hasSettings) {
     const s = localSeed ?? DEFAULT_SETTINGS;
     db.insert(settings)
       .values({
-        id: 1,
+        userId,
         shoppingDay: s.shoppingDay,
         generationDay: s.generationDay,
         generationTime: s.generationTime,
@@ -113,20 +124,20 @@ export function seedDatabase(cwd = process.cwd()): SeedResult {
 
   let recipesCreated = 0;
   for (const body of SEED_RECIPES) {
-    const { created } = insertRecipeIfAbsent(body, { source: "seed" });
+    const { created } = insertRecipeIfAbsent(userId, body, { source: "seed" });
     if (created) recipesCreated += 1;
   }
 
   const existingStaples = new Set(
     db.query.pantryStaples
-      .findMany()
+      .findMany({ where: eq(pantryStaples.userId, userId) })
       .sync()
       .map((s) => s.name),
   );
   const newStaples = SEED_PANTRY_STAPLES.filter((n) => !existingStaples.has(n));
   if (newStaples.length > 0) {
     db.insert(pantryStaples)
-      .values(newStaples.map((name) => ({ name, onHand: false })))
+      .values(newStaples.map((name) => ({ userId, name, onHand: false })))
       .run();
   }
 
@@ -135,6 +146,46 @@ export function seedDatabase(cwd = process.cwd()): SeedResult {
     recipesCreated,
     pantryCreated: newStaples.length,
   };
+}
+
+/** Users already seeded by this process, so the per-request check is free. */
+const seeded = new Set<UserId>();
+
+/**
+ * Makes sure a signed-in user has rows to read. Called on every authenticated
+ * request; after the first call per user per process it is a set lookup.
+ */
+export function ensureUser(userId: UserId, cwd = process.cwd()): void {
+  if (seeded.has(userId)) return;
+  seedUser(userId, userId === ownerGitHubId() ? readLocalSeed(cwd) : null);
+  seeded.add(userId);
+}
+
+/**
+ * Boot-time seeding: hands the pre-multi-user rows to the owner, then seeds
+ * everyone on the allowlist so their scheduled runs exist before they first
+ * sign in. Safe to run on every boot.
+ */
+export function seedDatabase(cwd = process.cwd()): SeedResult & {
+  usersSeeded: number;
+  legacyRowsClaimed: number;
+} {
+  // Re-checked from scratch: a test harness truncates between runs, and a
+  // stale entry would make `ensureUser` skip a user who no longer has rows.
+  seeded.clear();
+  const owner = ownerGitHubId();
+  const legacyRowsClaimed = owner ? claimLegacyRows(owner, cwd) : 0;
+
+  const totals: SeedResult = { usedLocalSeed: false, recipesCreated: 0, pantryCreated: 0 };
+  const users = new Set([...(owner ? [owner] : []), ...allowedGitHubIds()]);
+  for (const userId of users) {
+    const result = seedUser(userId, userId === owner ? readLocalSeed(cwd) : null);
+    seeded.add(userId);
+    totals.usedLocalSeed ||= result.usedLocalSeed;
+    totals.recipesCreated += result.recipesCreated;
+    totals.pantryCreated += result.pantryCreated;
+  }
+  return { ...totals, usersSeeded: users.size, legacyRowsClaimed };
 }
 
 // Allow `npm run db:seed` to drive this directly.

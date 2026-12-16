@@ -7,6 +7,7 @@ import { excludedLower, listRecipes } from "~/server/db/queries";
 import { getProfile } from "~/server/db/state";
 import { getDietaryConfig } from "~/server/db/config";
 import { insertRecipe } from "~/server/db/recipes";
+import { ensureUser } from "~/server/db/seed";
 import {
   embedQuery,
   similarFavorites,
@@ -53,7 +54,11 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "Sign-in required." }, { status: 401 });
   }
 
-  const ai = aiStatus();
+  // Outside tRPC, so the per-request seeding `protectedProcedure` does is
+  // repeated here.
+  ensureUser(userId);
+
+  const ai = aiStatus(userId);
   if (!ai.available) {
     return Response.json(
       { error: `${ai.reason}, so AI generation is unavailable.` },
@@ -82,15 +87,15 @@ export async function POST(request: Request): Promise<Response> {
   }
   const input = body.data;
 
-  const profile = getProfile();
-  const favorites = listRecipes().filter((r) => r.favorite);
+  const profile = getProfile(userId);
+  const favorites = listRecipes(userId).filter((r) => r.favorite);
   const query = [input.cuisine, input.mealType, input.note]
     .filter(Boolean)
     .join(" ");
   const queryVector = await embedQuery(query);
   const [exemplars, contextNotes] = await Promise.all([
-    similarFavorites(query, favorites, 3, queryVector),
-    similarContext(query, 3, queryVector),
+    similarFavorites(userId, query, favorites, 3, queryVector),
+    similarContext(userId, query, 3, queryVector),
   ]);
 
   const encoder = new TextEncoder();
@@ -108,8 +113,8 @@ export async function POST(request: Request): Promise<Response> {
             // training-day targets are the safer sizing — same choice as the
             // library fill, for the same reason.
             trainingDay: true,
-            excluded: excludedLower(),
-            config: getDietaryConfig(),
+            excluded: excludedLower(userId),
+            config: getDietaryConfig(userId),
             exemplars,
             contextNotes,
           },
@@ -122,7 +127,7 @@ export async function POST(request: Request): Promise<Response> {
           },
         );
 
-        const recipe = insertRecipe(result.recipe, {
+        const recipe = insertRecipe(userId, result.recipe, {
           source: "ai",
           promptHash: result.promptHash,
           modelString: result.modelString,

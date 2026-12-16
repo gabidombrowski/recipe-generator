@@ -34,7 +34,9 @@ export default async function globalSetup(): Promise<void> {
     token: {
       email: "e2e@example.test",
       name: "E2E",
-      sub: "e2e",
+      // Must be in the webServer's GITHUB_USERS (`playwright.config.ts`):
+      // the allowlist is checked on every request, not only at sign-in.
+      sub: "999999",
     },
     secret,
     salt: cookieName,

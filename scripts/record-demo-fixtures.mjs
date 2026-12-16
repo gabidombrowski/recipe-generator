@@ -49,7 +49,9 @@ const env = {
   PORT: String(PORT),
   AUTH_URL: BASE,
   AUTH_SECRET: "demo-fixture-recorder-secret",
-  ALLOWED_GITHUB_ID: "1000001",
+  // Deliberately not :owner. The owner is given the repo's
+  // nutrition-context.md as notes, and that must never reach the public demo.
+  GITHUB_USERS: "1000001",
   // No key: generation.available must record as unavailable-free tier — the
   // demo fakes generation client-side anyway — and the planner must take its
   // deterministic path.
@@ -65,7 +67,7 @@ const env = {
 Object.assign(process.env, {
   AUTH_SECRET: env.AUTH_SECRET,
   AUTH_URL: env.AUTH_URL,
-  ALLOWED_GITHUB_ID: env.ALLOWED_GITHUB_ID,
+  GITHUB_USERS: env.GITHUB_USERS,
 });
 
 const run = (cmd, args) =>

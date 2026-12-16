@@ -2,6 +2,7 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { ZodError } from "zod";
 import { auth } from "~/server/auth";
+import { ensureUser } from "~/server/db/seed";
 import { loggerFor } from "~/server/logger";
 
 /**
@@ -95,5 +96,10 @@ export const protectedProcedure = t.procedure
         message: "Sign-in required.",
       });
     }
-    return next({ ctx: { ...ctx, session: ctx.session } });
+    // Every procedure below reads and writes only this user's rows. Creating
+    // them here means a newly allowlisted person lands on an empty setup
+    // wizard instead of a page with nothing to read.
+    const userId = ctx.session.user.id;
+    ensureUser(userId);
+    return next({ ctx: { ...ctx, session: ctx.session, userId } });
   });

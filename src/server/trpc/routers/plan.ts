@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, router } from "../init";
 import {
@@ -81,9 +82,9 @@ export const planRouter = router({
         date: isoDateSchema.optional(),
       }),
     )
-    .query(({ input }) => {
-      const profile = getProfile();
-      const settings = getSettings();
+    .query(({ ctx, input }) => {
+      const profile = getProfile(ctx.userId);
+      const settings = getSettings(ctx.userId);
       const date = input.date ?? todayInTimezone(settings.timezone);
       const day = dayOfWeekFor(date);
 
@@ -100,12 +101,12 @@ export const planRouter = router({
       ).filter((s) => s.date === date);
 
       const meals = settings.plannedMeals.map((meal) => {
-        const slot = getSlot(date, meal);
+        const slot = getSlot(ctx.userId, date, meal);
         const role =
           slot?.mealSource ??
           derived.find((d) => d.meal === meal)?.mealSource ??
           "quick";
-        const mealRecipe = slot?.recipeId ? getRecipe(slot.recipeId) : null;
+        const mealRecipe = slot?.recipeId ? getRecipe(ctx.userId, slot.recipeId) : null;
         return {
           meal,
           isMain: meal === settings.mainMeal,
@@ -122,7 +123,7 @@ export const planRouter = router({
       const role = main?.role ?? "quick";
       const recipe = main?.recipe ?? null;
 
-      const leftovers = listLeftovers().map((item) => {
+      const leftovers = listLeftovers(ctx.userId).map((item) => {
         const ageDays = daysBetween(item.cookedDate, date);
         return {
           ...item,
@@ -148,16 +149,16 @@ export const planRouter = router({
         mealTargets: splitAcrossMeals(targets, settings.meals),
         // Today's exposure to whatever the user's guidelines limit, counted
         // from what is actually planned.
-        flaggedTags: flaggedTags(),
+        flaggedTags: flaggedTags(ctx.userId),
         flaggedIngredients:
           recipe?.ingredients
             .filter((i) =>
-              i.tags.some((t) => flaggedTags().includes(t.toLowerCase())),
+              i.tags.some((t) => flaggedTags(ctx.userId).includes(t.toLowerCase())),
             )
             .map((i) => i.name) ?? [],
         leftovers,
         yesterdayWasCookDay:
-          getSlot(addDays(date, -1), settings.mainMeal)?.mealSource === "cook",
+          getSlot(ctx.userId, addDays(date, -1), settings.mainMeal)?.mealSource === "cook",
       };
     }),
 
@@ -171,9 +172,9 @@ export const planRouter = router({
    * Searches two weeks: the current one and the next, so the answer does not
    * become "nothing" merely because today is Saturday.
    */
-  nextOpenSlot: protectedProcedure.query(() => {
-    const profile = getProfile();
-    const settings = getSettings();
+  nextOpenSlot: protectedProcedure.query(({ ctx }) => {
+    const profile = getProfile(ctx.userId);
+    const settings = getSettings(ctx.userId);
     const today = todayInTimezone(settings.timezone);
     const thisWeek = weekStartFor(today, settings.generationDay);
 
@@ -187,7 +188,7 @@ export const planRouter = router({
     ].filter((slot) => slot.date >= today);
 
     for (const { date, meal, mealSource: derivedRole } of candidates) {
-      const slot = getSlot(date, meal);
+      const slot = getSlot(ctx.userId, date, meal);
       const role = slot?.mealSource ?? derivedRole;
       if (role === "leftover") continue;
       if (slot?.recipeId) continue;
@@ -198,15 +199,15 @@ export const planRouter = router({
 
   week: protectedProcedure
     .input(z.object({ weekStart: isoDateSchema.optional() }))
-    .query(({ input }) => {
-      const profile = getProfile();
-      const settings = getSettings();
+    .query(({ ctx, input }) => {
+      const profile = getProfile(ctx.userId);
+      const settings = getSettings(ctx.userId);
       const today = todayInTimezone(settings.timezone);
       const weekStart =
         input.weekStart ?? weekStartFor(today, settings.generationDay);
 
       const macroPlan = computeMacroPlan(profile);
-      const slots = getWeekSlots(weekStart);
+      const slots = getWeekSlots(ctx.userId, weekStart);
       // Keyed on date *and* meal. A `date -> slot` map silently kept whichever
       // slot happened to come last once a day could hold more than one.
       const byKey = new Map(slots.map((s) => [`${s.date}|${s.meal}`, s]));
@@ -214,13 +215,13 @@ export const planRouter = router({
         meals: settings.plannedMeals,
         mainMeal: settings.mainMeal,
       });
-      const portions = weekPortions(weekStart, profile, settings);
+      const portions = weekPortions(ctx.userId, weekStart, profile, settings);
 
       /** What a leftover slot is eating: the cook day's recipe, by name. */
       const cookedRecipeName = (date: string, meal: string) => {
-        const cookSlot = getSlot(date, meal);
+        const cookSlot = getSlot(ctx.userId, date, meal);
         return cookSlot?.recipeId
-          ? (getRecipe(cookSlot.recipeId)?.name ?? null)
+          ? (getRecipe(ctx.userId, cookSlot.recipeId)?.name ?? null)
           : null;
       };
 
@@ -255,7 +256,7 @@ export const planRouter = router({
               isMain: meal === settings.mainMeal,
               mealSource: role,
               derivedMealSource: mealSource,
-              recipe: slot?.recipeId ? getRecipe(slot.recipeId) : null,
+              recipe: slot?.recipeId ? getRecipe(ctx.userId, slot.recipeId) : null,
               eligibleMealTypes: eligibleMealTypes(role),
             };
           });
@@ -282,13 +283,13 @@ export const planRouter = router({
 
       return {
         weekStart,
-        exists: weekIsPlanned(weekStart),
+        exists: weekIsPlanned(ctx.userId, weekStart),
         days,
-        flaggedTags: flaggedTags(),
+        flaggedTags: flaggedTags(ctx.userId),
         plannerMode: settings.plannerMode,
-        llmConfigured: isAiAvailable(),
+        llmConfigured: isAiAvailable(ctx.userId),
         aiNovelRecipesPerWeek: settings.aiNovelRecipesPerWeek,
-        lastRuns: latestSchedulerRuns(5),
+        lastRuns: latestSchedulerRuns(ctx.userId, 5),
       };
     }),
 
@@ -301,14 +302,19 @@ export const planRouter = router({
         recipeId: z.number().int().positive().nullable(),
       }),
     )
-    .mutation(({ input }) => {
-      const settings = getSettings();
+    .mutation(({ ctx, input }) => {
+      const settings = getSettings(ctx.userId);
       const meal = input.meal ?? settings.mainMeal;
+
+      // Checked before the slot is created, so a bad id leaves nothing behind.
+      if (input.recipeId !== null && !getRecipe(ctx.userId, input.recipeId)) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "No such recipe." });
+      }
 
       // Create the slot if the scheduler has not been here yet, so a user can
       // plan a week by hand without waiting for Sunday.
-      if (!getSlot(input.date, meal)) {
-        const profile = getProfile();
+      if (!getSlot(ctx.userId, input.date, meal)) {
+        const profile = getProfile(ctx.userId);
         const role =
           deriveSlotRoles(
             weekStartFor(input.date, settings.generationDay),
@@ -320,11 +326,12 @@ export const planRouter = router({
           ).find((s) => s.date === input.date && s.meal === meal)?.mealSource ??
           "quick";
         writeSlots(
+          ctx.userId,
           [{ date: input.date, meal, mealSource: role, recipeId: null }],
           true,
         );
       }
-      assignSlot(input.date, meal, input.recipeId);
+      assignSlot(ctx.userId, input.date, meal, input.recipeId);
       return { ok: true };
     }),
 
@@ -337,10 +344,11 @@ export const planRouter = router({
         mealSource: mealSourceSchema,
       }),
     )
-    .mutation(({ input }) => {
+    .mutation(({ ctx, input }) => {
       setSlotMealSource(
+        ctx.userId,
         input.date,
-        input.meal ?? getSettings().mainMeal,
+        input.meal ?? getSettings(ctx.userId).mainMeal,
         input.mealSource,
       );
       return { ok: true };
@@ -360,20 +368,20 @@ export const planRouter = router({
         servings: servingsCountSchema.nullable(),
       }),
     )
-    .mutation(({ input }) => {
-      const settings = getSettings();
+    .mutation(({ ctx, input }) => {
+      const settings = getSettings(ctx.userId);
       // The role to create the slot with, if it does not exist yet: whatever
       // the week would derive, exactly as `assign` does.
       const role =
-        getSlot(input.date, input.meal)?.mealSource ??
+        getSlot(ctx.userId, input.date, input.meal)?.mealSource ??
         deriveSlotRoles(
           weekStartFor(input.date, settings.generationDay),
-          getProfile(),
+          getProfile(ctx.userId),
           { meals: settings.plannedMeals, mainMeal: settings.mainMeal },
         ).find((s) => s.date === input.date && s.meal === input.meal)
           ?.mealSource ??
         "quick";
-      setSlotServings(input.date, input.meal, role, input.servings);
+      setSlotServings(ctx.userId, input.date, input.meal, role, input.servings);
       return { ok: true };
     }),
 
@@ -385,8 +393,9 @@ export const planRouter = router({
         force: z.boolean().default(false),
       }),
     )
-    .mutation(async ({ input }) =>
+    .mutation(async ({ ctx, input }) =>
       runWeeklyGeneration({
+        userId: ctx.userId,
         weekStart: input.weekStart,
         force: input.force,
         trigger: "manual",
@@ -401,16 +410,16 @@ export const planRouter = router({
         meal: z.string().min(1).max(40).optional(),
       }),
     )
-    .mutation(({ input }) => {
-      const profile = getProfile();
-      const settings = getSettings();
+    .mutation(({ ctx, input }) => {
+      const profile = getProfile(ctx.userId);
+      const settings = getSettings(ctx.userId);
       const weekStart = weekStartFor(input.date, settings.generationDay);
 
       // Everything else in the week counts as "recently used" so the swap
       // cannot duplicate a dish already on the board.
       const meal = input.meal ?? settings.mainMeal;
       const used = new Set(
-        getWeekSlots(weekStart)
+        getWeekSlots(ctx.userId, weekStart)
           .filter(
             (s) =>
               !(s.date === input.date && s.meal === meal) &&
@@ -418,21 +427,21 @@ export const planRouter = router({
           )
           .map((s) => s.recipeId!),
       );
-      for (const id of recentRecipeIds(weekStart, settings.repeatWindowWeeks)) {
+      for (const id of recentRecipeIds(ctx.userId, weekStart, settings.repeatWindowWeeks)) {
         used.add(id);
       }
 
-      const current = getSlot(input.date, meal);
+      const current = getSlot(ctx.userId, input.date, meal);
       if (current?.recipeId) used.add(current.recipeId);
 
       const plan = planWeekDeterministically({
         weekStart,
         profile,
         settings,
-        recipes: listRecipes(),
-        excludedLower: excludedLower(),
+        recipes: listRecipes(ctx.userId),
+        excludedLower: excludedLower(ctx.userId),
         recentRecipeIds: used,
-        config: getDietaryConfig(),
+        config: getDietaryConfig(ctx.userId),
       });
 
       const replacement = plan.slots.find(
@@ -445,9 +454,9 @@ export const planRouter = router({
         };
       }
 
-      assignSlot(input.date, meal, replacement.recipeId);
+      assignSlot(ctx.userId, input.date, meal, replacement.recipeId);
       return { ok: true as const, recipeId: replacement.recipeId };
     }),
 
-  schedulerRuns: protectedProcedure.query(() => latestSchedulerRuns(20)),
+  schedulerRuns: protectedProcedure.query(({ ctx }) => latestSchedulerRuns(ctx.userId, 20)),
 });

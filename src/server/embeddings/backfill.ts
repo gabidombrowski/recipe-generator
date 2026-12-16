@@ -1,6 +1,7 @@
-import { listRecipes } from "~/server/db/queries";
+import { db, vectorSearchAvailable } from "~/server/db/index";
+import { toRecipe } from "~/server/db/recipes";
+import { recipes as recipesTable } from "~/server/db/schema";
 import { runMigrations } from "~/server/db/migrate";
-import { vectorSearchAvailable } from "~/server/db/index";
 import { embeddingsAvailable, upsertRecipeEmbedding } from "./index";
 
 /**
@@ -15,7 +16,9 @@ export async function backfillEmbeddings(): Promise<{
   embedded: number;
   total: number;
 }> {
-  const recipes = listRecipes();
+  // Every user's recipes: embedding is maintenance on the shared index, and
+  // each vector is still only ever searched within its owner's rows.
+  const recipes = db.select().from(recipesTable).all().map(toRecipe);
 
   if (!(await embeddingsAvailable())) {
     return { available: false, embedded: 0, total: recipes.length };
