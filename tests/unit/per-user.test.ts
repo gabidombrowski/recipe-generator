@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHarness,
   mockAuth,
@@ -289,5 +289,67 @@ describe("claiming data from before per-user rows", () => {
 
     expect(a.state.getSettings().setupComplete).toBe(true);
     expect(a.state.getSettings().shoppingDay).toBe("Friday");
+  });
+
+  it("keeps the old recipe, and its history, over a same-name starter", async () => {
+    const { sqlite } = await import("~/server/db/index");
+    const { claimLegacyRows } = await import("~/server/db/owner");
+    const { seedUser } = await import("~/server/db/seed");
+
+    const before = a.db.listRecipes();
+    const legacy = before[0]!;
+    // The library as 0011 leaves it, with a plan slot on the old recipe...
+    sqlite.prepare("UPDATE recipes SET user_id = '' WHERE user_id = ?").run(TEST_ACCOUNT_ID);
+    sqlite
+      .prepare("INSERT INTO plan_slots (user_id, date, meal, meal_source, recipe_id) VALUES ('', ?, 'Dinner', 'library', ?)")
+      .run(DATE, legacy.id);
+    // ...then a boot without OWNER_GITHUB_ID seeds the same starters again,
+    // and the owner plans one of those copies.
+    seedUser(TEST_ACCOUNT_ID, null);
+    const dup = a.db.listRecipes().find((r) => r.name === legacy.name)!;
+    expect(dup.id).not.toBe(legacy.id);
+    sqlite
+      .prepare("INSERT INTO plan_slots (user_id, date, meal, meal_source, recipe_id) VALUES (?, '2026-03-05', 'Dinner', 'library', ?)")
+      .run(TEST_ACCOUNT_ID, dup.id);
+
+    const empty = mkdtempSync(join(tmpdir(), "claim-"));
+    try {
+      claimLegacyRows(TEST_ACCOUNT_ID, empty);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+
+    const after = a.db.listRecipes();
+    expect(after.map((r) => r.id)).toEqual(before.map((r) => r.id));
+    const slotRecipes = sqlite
+      .prepare("SELECT recipe_id AS id FROM plan_slots WHERE user_id = ? ORDER BY date")
+      .all(TEST_ACCOUNT_ID) as { id: number }[];
+    expect(slotRecipes.map((s) => s.id)).toEqual([legacy.id, legacy.id]);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM recipes WHERE user_id = ''").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("weekly scheduler", () => {
+  it("drops the task of someone taken off the allowlist", async () => {
+    const { registerScheduler } = await import("~/server/scheduler/cron");
+    const tasks = () =>
+      [...((globalThis as { __schedulerTasks?: Map<string, unknown> }).__schedulerTasks?.keys() ?? [])];
+    a.state.completeSetup();
+    b.state.completeSetup();
+    const allowed = process.env.ALLOWED_GITHUB_ID;
+    try {
+      registerScheduler();
+      expect(tasks().sort()).toEqual([TEST_ACCOUNT_ID, OTHER_ACCOUNT_ID].sort());
+
+      vi.stubEnv("ALLOWED_GITHUB_ID", TEST_ACCOUNT_ID);
+      registerScheduler();
+      expect(tasks()).toEqual([TEST_ACCOUNT_ID]);
+    } finally {
+      // Leave no live cron task behind for the rest of the run.
+      vi.stubEnv("ALLOWED_GITHUB_ID", allowed ?? "");
+      a.state.reopenSetup();
+      b.state.reopenSetup();
+      registerScheduler();
+    }
   });
 });

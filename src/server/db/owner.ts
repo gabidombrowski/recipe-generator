@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { deleteRecipeEmbedding } from "~/server/embeddings";
 import { sqlite } from "./index";
 import { type UserId } from "~/server/identity";
 
@@ -58,10 +59,33 @@ export function claimLegacyRows(ownerId: UserId, cwd = process.cwd()): number {
         .run(ownerId).changes;
     }
 
-    // `OR IGNORE`: a row whose name the owner already has (a starter recipe
-    // seeded while unclaimed, say) keeps `''` instead of failing the whole
-    // claim on the unique index. It stays invisible, which is the same as
-    // the duplicate it would have been.
+    // Recipes the owner already has by name — starters seeded while
+    // OWNER_GITHUB_ID was unset — would collide on the unique index. The
+    // legacy row is the one with history (plan slots and feedback point at
+    // its id), so it wins: anything pointing at the owner's duplicate moves
+    // to it, and the duplicate goes.
+    const collisions = sqlite
+      .prepare(
+        `SELECT legacy.id AS legacyId, mine.id AS dupId
+           FROM recipes legacy
+           JOIN recipes mine ON mine.name = legacy.name AND mine.user_id = ?
+          WHERE legacy.user_id = ''`,
+      )
+      .all(ownerId) as { legacyId: number; dupId: number }[];
+    for (const { legacyId, dupId } of collisions) {
+      for (const table of ["plan_slots", "generation_feedback"] as const) {
+        sqlite
+          .prepare(`UPDATE ${table} SET recipe_id = ? WHERE recipe_id = ?`)
+          .run(legacyId, dupId);
+      }
+      deleteRecipeEmbedding(dupId);
+      sqlite.prepare("DELETE FROM recipes WHERE id = ?").run(dupId);
+    }
+
+    // `OR IGNORE`: in the other tables a row the owner already has (an
+    // exclusion or staple seeded while unclaimed, say) keeps `''` instead of
+    // failing the whole claim on the unique index. Nothing refers to those
+    // rows by id, so the owner's copy stands and the legacy one stays hidden.
     for (const table of OWNED_TABLES) {
       claimed += sqlite
         .prepare(`UPDATE OR IGNORE ${table} SET user_id = ? WHERE user_id = ''`)

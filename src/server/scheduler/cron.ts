@@ -1,6 +1,6 @@
 import cron, { type ScheduledTask } from "node-cron";
 import { getSettings, listUserIds } from "~/server/db/state";
-import { type UserId } from "~/server/identity";
+import { allowedGitHubIds, type UserId } from "~/server/identity";
 import { loggerFor } from "~/server/logger";
 import { weeklyCronExpression } from "~/lib/days";
 import { runWeeklyGeneration } from "./run";
@@ -41,6 +41,13 @@ function unregister(userId: UserId): void {
 
 /** Registers, re-registers or removes one user's weekly task. */
 function registerFor(userId: UserId): void {
+  // Someone taken off the allowlist keeps their rows but loses their weekly
+  // run: it would otherwise go on planning for them, and on the owner's key.
+  if (!allowedGitHubIds().includes(userId)) {
+    unregister(userId);
+    return;
+  }
+
   const settings = getSettings(userId);
 
   // Nobody is planned for before they have finished setup: the defaults the
@@ -65,6 +72,10 @@ function registerFor(userId: UserId): void {
     () => {
       // Read at fire time, not registration time: the switch can be flipped,
       // or setup reopened, without moving the schedule.
+      if (!allowedGitHubIds().includes(userId)) {
+        log.info({ userId, expression }, "scheduler fired; user is no longer allowed, skipping");
+        return;
+      }
       const current = getSettings(userId);
       if (!current.setupComplete) {
         log.info({ userId, expression }, "scheduler fired; setup is not complete, skipping");
@@ -95,9 +106,13 @@ function registerFor(userId: UserId): void {
   );
 }
 
-/** Brings every user's task in line with their current settings. */
+/**
+ * Brings every user's task in line with their current settings. Only users
+ * still on the allowlist get one: settings rows outlive a revoked invite.
+ */
 export function registerScheduler(): void {
-  const users = new Set(listUserIds());
+  const allowed = new Set(allowedGitHubIds());
+  const users = new Set(listUserIds().filter((id) => allowed.has(id)));
   for (const userId of tasks().keys()) {
     if (!users.has(userId)) unregister(userId);
   }

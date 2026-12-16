@@ -2,6 +2,7 @@ import NextAuth from "next-auth";
 import GitHub from "next-auth/providers/github";
 import { isSecureOrigin, sessionCookieName } from "./auth-cookie";
 import { resolveRedirect } from "./auth-redirect";
+import { checkToken } from "./auth-token";
 import { allowedGitHubIds } from "./identity";
 
 /**
@@ -140,16 +141,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       return true;
     },
 
-    /**
-     * `token.sub` already carries the account id, set by Auth.js from the
-     * provider's user mapping. The email is copied across only when there is
-     * one — it is now decoration rather than identity, and an account with a
-     * private address has none.
-     */
+    /** Re-checks the allowlist on every request — see `auth-token.ts`. */
     jwt({ token, profile }) {
-      if (profile?.id) token.sub = String(profile.id);
-      if (profile?.email) token.email = profile.email;
-      return token;
+      return checkToken(token, profile);
     },
 
     session({ session, token }) {
