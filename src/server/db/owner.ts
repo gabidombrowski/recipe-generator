@@ -8,7 +8,7 @@ import { type UserId } from "~/server/identity";
  * Hands the data from before per-user rows to its owner.
  *
  * Migration 0011 gave every existing row `user_id = ''`. No session ever has
- * that id, so those rows are invisible until this runs with `OWNER_GITHUB_ID`
+ * that id, so those rows are invisible until this runs with an owner
  * set — unclaimed data is hidden, never shown to the wrong person.
  *
  * Idempotent: once claimed, nothing is left at `''` and every statement here
@@ -39,8 +39,8 @@ export function claimLegacyRows(ownerId: UserId, cwd = process.cwd()): number {
 
   sqlite.transaction(() => {
     // Profile and settings are one row per user. If the owner already has
-    // rows that were never set up — they signed in while OWNER_GITHUB_ID was
-    // unset and got fresh defaults — the legacy rows are the real ones and
+    // rows that were never set up — they signed in while no owner was set
+    // and got fresh defaults — the legacy rows are the real ones and
     // replace them. If the owner has completed setup since, their current rows
     // win and the legacy ones stay unclaimed rather than being merged blindly.
     const legacySettings = sqlite
@@ -60,7 +60,7 @@ export function claimLegacyRows(ownerId: UserId, cwd = process.cwd()): number {
     }
 
     // Recipes the owner already has by name — starters seeded while
-    // OWNER_GITHUB_ID was unset — would collide on the unique index. The
+    // no owner was set — would collide on the unique index. The
     // legacy row is the one with history (plan slots and feedback point at
     // its id), so it wins: anything pointing at the owner's duplicate moves
     // to it, and the duplicate goes.

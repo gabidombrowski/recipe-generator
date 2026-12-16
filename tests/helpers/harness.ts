@@ -128,8 +128,7 @@ export async function createHarness(options: { accountId?: string } = {}): Promi
   const accountId = options.accountId ?? TEST_ACCOUNT_ID;
   // The test account owns the data and both accounts may sign in, so the
   // boot-time seeding creates rows for each of them on every reset.
-  vi.stubEnv("OWNER_GITHUB_ID", accountId);
-  vi.stubEnv("ALLOWED_GITHUB_ID", `${accountId},${OTHER_ACCOUNT_ID}`);
+  vi.stubEnv("GITHUB_USERS", `${accountId}:owner,${OTHER_ACCOUNT_ID}`);
   vi.resetModules();
 
   const { runMigrations } = await import("~/server/db/migrate");

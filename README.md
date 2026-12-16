@@ -124,9 +124,11 @@ If you read one, make it [untrusted planner, trusted verifier](docs/planner-and-
 ## Security
 
 - **Auth.js v5**, GitHub provider, JWT session in an httpOnly / Secure /
-  SameSite=Lax cookie. The `signIn` callback allowlists the GitHub account
-  ids in `ALLOWED_GITHUB_ID`, and every row is keyed on that id, so each person
-  sees only their own data. Ids, not emails, because GitHub withholds
+  SameSite=Lax cookie. The GitHub account ids in `GITHUB_USERS` are the
+  allowlist, checked at sign-in and again on every request, and every row is
+  keyed on that id, so each person sees only their own data. Roles on the same
+  list say who owns the pre-multi-user data (`:owner`) and who may use the API
+  key (`:ai`). Ids, not emails, because GitHub withholds
   the address of an account with a private one, and not a username, because
   those can be changed and then re-registered by somebody else. **An empty
   allowlist denies everyone** rather than admitting everyone — a misconfigured
@@ -153,7 +155,7 @@ Requires **Node 22+**.
 
 ```bash
 npm install
-cp .env.example .env          # fill in AUTH_SECRET, AUTH_GITHUB_*, ALLOWED_GITHUB_ID
+cp .env.example .env          # fill in AUTH_SECRET, AUTH_GITHUB_*, GITHUB_USERS
 npm run db:generate           # only after changing the Drizzle schema
 npm run db:migrate
 npm run db:seed

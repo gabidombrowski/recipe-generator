@@ -303,7 +303,7 @@ describe("claiming data from before per-user rows", () => {
     sqlite
       .prepare("INSERT INTO plan_slots (user_id, date, meal, meal_source, recipe_id) VALUES ('', ?, 'Dinner', 'library', ?)")
       .run(DATE, legacy.id);
-    // ...then a boot without OWNER_GITHUB_ID seeds the same starters again,
+    // ...then a boot without an owner seeds the same starters again,
     // and the owner plans one of those copies.
     seedUser(TEST_ACCOUNT_ID, null);
     const dup = a.db.listRecipes().find((r) => r.name === legacy.name)!;
@@ -336,17 +336,17 @@ describe("weekly scheduler", () => {
       [...((globalThis as { __schedulerTasks?: Map<string, unknown> }).__schedulerTasks?.keys() ?? [])];
     a.state.completeSetup();
     b.state.completeSetup();
-    const allowed = process.env.ALLOWED_GITHUB_ID;
+    const users = process.env.GITHUB_USERS;
     try {
       registerScheduler();
       expect(tasks().sort()).toEqual([TEST_ACCOUNT_ID, OTHER_ACCOUNT_ID].sort());
 
-      vi.stubEnv("ALLOWED_GITHUB_ID", TEST_ACCOUNT_ID);
+      vi.stubEnv("GITHUB_USERS", `${TEST_ACCOUNT_ID}:owner`);
       registerScheduler();
       expect(tasks()).toEqual([TEST_ACCOUNT_ID]);
     } finally {
       // Leave no live cron task behind for the rest of the run.
-      vi.stubEnv("ALLOWED_GITHUB_ID", allowed ?? "");
+      vi.stubEnv("GITHUB_USERS", users ?? "");
       a.state.reopenSetup();
       b.state.reopenSetup();
       registerScheduler();

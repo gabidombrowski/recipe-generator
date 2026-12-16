@@ -18,8 +18,7 @@ describe("aiStatus", () => {
 
   const configure = (env: Record<string, string>) => {
     process.env.ANTHROPIC_API_KEY = "sk-test";
-    process.env.OWNER_GITHUB_ID = OWNER;
-    process.env.AI_GITHUB_IDS = "";
+    process.env.GITHUB_USERS = `${OWNER}:owner,${FRIEND},${STRANGER}`;
     Object.assign(process.env, env);
   };
 
@@ -51,14 +50,14 @@ describe("aiStatus", () => {
     });
   });
 
-  it("allows someone listed in AI_GITHUB_IDS", () => {
-    configure({ AI_GITHUB_IDS: ` ${FRIEND} , 4004` });
+  it("allows someone marked :ai", () => {
+    configure({ GITHUB_USERS: `${OWNER}:owner, ${FRIEND}:ai , ${STRANGER}` });
     expect(aiStatus(FRIEND).available).toBe(true);
     expect(aiStatus(STRANGER).available).toBe(false);
   });
 
   it("does not let an unset owner id match an empty one", () => {
-    configure({ OWNER_GITHUB_ID: "" });
+    configure({ GITHUB_USERS: `${FRIEND}` });
     expect(aiStatus("").available).toBe(false);
   });
 });

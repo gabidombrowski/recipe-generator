@@ -20,7 +20,8 @@ services:
       AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:?AUTH_GITHUB_ID is required}
       AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:?AUTH_GITHUB_SECRET is required}
       AUTH_URL: ${AUTH_URL:?AUTH_URL is required}
-      ALLOWED_GITHUB_ID: ${ALLOWED_GITHUB_ID:?ALLOWED_GITHUB_ID is required}
+      # Who may sign in, the owner and who may use AI. See .env.example.
+      GITHUB_USERS: ${GITHUB_USERS:?GITHUB_USERS is required}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # Reachable from Prometheus on the compose network, and nowhere else.
       METRICS_HOST: 0.0.0.0

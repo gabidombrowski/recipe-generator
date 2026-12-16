@@ -26,7 +26,7 @@ import { allowedGitHubIds, ownerGitHubId, type UserId } from "~/server/identity"
  *
  * Seeding is per user. Each allowed person gets their own profile, settings,
  * starter recipes and pantry the first time they are seen; only the owner
- * (`OWNER_GITHUB_ID`) gets `seed.local.json`, because it holds the owner's
+ * (the `:owner` in `GITHUB_USERS`) gets `seed.local.json`, because it holds the owner's
  * numbers.
  */
 

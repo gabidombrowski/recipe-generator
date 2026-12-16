@@ -108,7 +108,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
   callbacks: {
     /**
-     * The allowlist. An empty `ALLOWED_GITHUB_ID` denies everyone rather than
+     * The allowlist. An empty `GITHUB_USERS` denies everyone rather than
      * admitting everyone — a misconfigured deploy should lock its owner out,
      * not open the door. Each refusal says which of the three it was, because
      * a bare "AccessDenied" is indistinguishable from a broken config.
@@ -116,7 +116,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     signIn({ profile, user }) {
       const allowed = allowlistedGitHubIds();
       if (allowed.length === 0) {
-        console.warn("[auth] denied: ALLOWED_GITHUB_ID is unset or empty");
+        console.warn("[auth] denied: GITHUB_USERS is unset, empty or invalid");
         return false;
       }
 

@@ -27,7 +27,7 @@ interface Profile {
  *
  * The allowlist is checked again here, not only at sign-in. This callback runs
  * on every `auth()` — middleware, layouts, tRPC and the stream route — so taking
- * someone off `ALLOWED_GITHUB_ID` ends their session on their next request
+ * someone off `GITHUB_USERS` ends their session on their next request
  * instead of when the 30-day JWT expires. Returning null makes Auth.js treat
  * the session as absent and clear the cookie.
  */

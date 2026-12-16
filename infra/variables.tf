@@ -27,7 +27,7 @@ variable "hostname" {
 }
 
 variable "allowed_email" {
-  description = "The single email address permitted through Cloudflare Access. Independent of the app's own allowlist, which keys on ALLOWED_GITHUB_ID."
+  description = "The single email address permitted through Cloudflare Access. Independent of the app's own allowlist, which keys on GITHUB_USERS."
   type        = string
 
   validation {

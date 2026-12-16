@@ -49,7 +49,7 @@ export default defineConfig({
       // The suite mints its own session token rather than completing an OAuth
       // round trip, but the allowlist is re-checked on every request, so the
       // token's `sub` (see `global-setup.ts`) must be on it.
-      ALLOWED_GITHUB_ID: "999999",
+      GITHUB_USERS: "999999",
       AUTH_URL: `http://127.0.0.1:${PORT}`,
       // Keep the exporter off a port a parallel job might want.
       METRICS_PORT: "9465",

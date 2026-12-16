@@ -43,7 +43,7 @@ import {
  * on purpose: an insert that forgets whose row it is fails to compile rather
  * than landing in a shared bucket. The migration that added the column gave
  * existing rows `''`, which no signed-in user ever matches until
- * `claimLegacyRows` hands them to `OWNER_GITHUB_ID`.
+ * `claimLegacyRows` hands them to the `:owner` in `GITHUB_USERS`.
  */
 
 /** The owning user's GitHub numeric id. Required on every insert. */

@@ -6,7 +6,7 @@ import { checkToken } from "./auth-token";
  * minted while someone was allowed stops working once they are removed.
  */
 
-beforeEach(() => vi.stubEnv("ALLOWED_GITHUB_ID", "111,222"));
+beforeEach(() => vi.stubEnv("GITHUB_USERS", "111:owner,222"));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("checkToken", () => {
@@ -16,7 +16,7 @@ describe("checkToken", () => {
 
   it("ends a session whose id has been taken off the allowlist", () => {
     const token = { sub: "222" };
-    vi.stubEnv("ALLOWED_GITHUB_ID", "111");
+    vi.stubEnv("GITHUB_USERS", "111:owner");
     expect(checkToken(token)).toBeNull();
   });
 
@@ -32,7 +32,13 @@ describe("checkToken", () => {
   });
 
   it("refuses everyone when the allowlist is empty", () => {
-    vi.stubEnv("ALLOWED_GITHUB_ID", "");
+    vi.stubEnv("GITHUB_USERS", "");
     expect(checkToken({ sub: "111" })).toBeNull();
+  });
+
+  it("refuses everyone, rather than guessing, when the list is invalid", () => {
+    vi.stubEnv("GITHUB_USERS", "111:owner,222:owner");
+    expect(checkToken({ sub: "111" })).toBeNull();
+    expect(checkToken({ sub: "222" })).toBeNull();
   });
 });
