@@ -22,6 +22,7 @@ import { recordPlannerFallback, recordSchedulerRun as recordRunMetric, withSpan 
 import { dayOfWeekFor, todayInTimezone, weekStartFor, type IsoDate } from "~/lib/days";
 import { isTrainingDay } from "~/lib/macros";
 import { type PlannerVerdictRecord, type SchedulerRun } from "~/lib/schemas";
+import { type UserId } from "~/server/identity";
 import { planWeekDeterministically } from "./deterministic";
 import { type SlotPlan } from "./rules";
 
@@ -37,6 +38,8 @@ import { type SlotPlan } from "./rules";
 const log = loggerFor("scheduler");
 
 export interface RunOptions {
+  /** Whose week this plans. Each user has their own schedule and library. */
+  userId: UserId;
   /** Defaults to the week containing today, per `settings.generationDay`. */
   weekStart?: IsoDate;
   /** Re-plan slots that already have a recipe assigned. */
@@ -48,8 +51,9 @@ export type RunSummary = Omit<SchedulerRun, "id" | "startedAt">;
 
 export async function runWeeklyGeneration(options: RunOptions): Promise<RunSummary> {
   return withSpan("scheduler.run", async () => {
-    const profile = getProfile();
-    const settings = getSettings();
+    const { userId } = options;
+    const profile = getProfile(userId);
+    const settings = getSettings(userId);
     const today = todayInTimezone(settings.timezone);
     const weekStart = options.weekStart ?? weekStartFor(today, settings.generationDay);
 
@@ -59,15 +63,15 @@ export async function runWeeklyGeneration(options: RunOptions): Promise<RunSumma
         weekStart,
         finishedAt: new Date().toISOString(),
       };
-      recordSchedulerRun(full);
+      recordSchedulerRun(userId, full);
       recordRunMetric(full.status, full.fellBack);
-      log.info({ ...full, trigger: options.trigger }, "scheduler run complete");
+      log.info({ ...full, userId, trigger: options.trigger }, "scheduler run complete");
       return full;
     };
 
     // Idempotency: an already-planned week is left alone unless forced. This is
     // what makes a cron that fires twice (restart, clock adjustment) harmless.
-    if (weekIsPlanned(weekStart) && !options.force) {
+    if (weekIsPlanned(userId, weekStart) && !options.force) {
       return finish({
         mode: settings.plannerMode,
         fellBack: false,
@@ -79,17 +83,17 @@ export async function runWeeklyGeneration(options: RunOptions): Promise<RunSumma
       });
     }
 
-    const recipes = listRecipes();
-    const excluded = excludedLower();
-    const recent = recentRecipeIds(weekStart, settings.repeatWindowWeeks);
-    const config = getDietaryConfig();
+    const recipes = listRecipes(userId);
+    const excluded = excludedLower(userId);
+    const recent = recentRecipeIds(userId, weekStart, settings.repeatWindowWeeks);
+    const config = getDietaryConfig(userId);
 
     let slots: SlotPlan[];
     let verdicts: PlannerVerdictRecord[] = [];
     let fellBack = false;
     const notes: string[] = [];
 
-    const ai = aiStatus();
+    const ai = aiStatus(userId);
     const useAgent = settings.plannerMode === "ai" && ai.available;
     if (settings.plannerMode === "ai" && !ai.available) {
       fellBack = true;
@@ -106,8 +110,10 @@ export async function runWeeklyGeneration(options: RunOptions): Promise<RunSumma
           data: {
             recipes,
             recentRecipeIds: recent,
-            pantryOnHand: listPantry().filter((p) => p.onHand).map((p) => p.name),
-            leftovers: listLeftovers(),
+            pantryOnHand: listPantry(userId)
+              .filter((p) => p.onHand)
+              .map((p) => p.name),
+            leftovers: listLeftovers(userId),
             excludedLower: excluded,
             config,
           },
@@ -150,9 +156,10 @@ export async function runWeeklyGeneration(options: RunOptions): Promise<RunSumma
       }
     }
 
-    const slotsCreated = writeSlots(slots, options.force ?? false);
+    const slotsCreated = writeSlots(userId, slots, options.force ?? false);
 
     const aiRecipesCreated = await fillWithNovelRecipes({
+      userId,
       weekStart,
       novelCount: settings.aiNovelRecipesPerWeek,
       excluded,
@@ -180,6 +187,7 @@ export async function runWeeklyGeneration(options: RunOptions): Promise<RunSumma
  * a failed one.
  */
 async function fillWithNovelRecipes(args: {
+  userId: UserId;
   weekStart: IsoDate;
   novelCount: number;
   excluded: readonly string[];
@@ -187,10 +195,10 @@ async function fillWithNovelRecipes(args: {
   /** The user's cuisine palette. */
   cuisines: readonly string[];
 }): Promise<number> {
-  const { weekStart, novelCount, excluded, notes, cuisines } = args;
+  const { userId, weekStart, novelCount, excluded, notes, cuisines } = args;
   if (novelCount <= 0) return 0;
 
-  const ai = aiStatus();
+  const ai = aiStatus(userId);
   if (!ai.available) {
     notes.push(`aiNovelRecipesPerWeek is set but ${ai.reason}; skipped AI recipes.`);
     return 0;
@@ -205,13 +213,13 @@ async function fillWithNovelRecipes(args: {
     return 0;
   }
 
-  const profile = getProfile();
-  const cookSlots = getWeekSlots(weekStart).filter((s) => s.mealSource === "cook");
+  const profile = getProfile(userId);
+  const cookSlots = getWeekSlots(userId, weekStart).filter((s) => s.mealSource === "cook");
   const targets = cookSlots.slice(0, novelCount);
   if (targets.length === 0) return 0;
 
   const usedCuisines = new Set(
-    listRecipes()
+    listRecipes(userId)
       .filter((r) => r.mealType === "cook")
       .map((r) => r.cuisine.toLowerCase()),
   );
@@ -222,7 +230,7 @@ async function fillWithNovelRecipes(args: {
   // Rotate deterministically by week so successive weeks explore new cuisines.
   const offset = Number(weekStart.replaceAll("-", "")) % Math.max(1, freshCuisines.length);
 
-  const favorites = listRecipes().filter((r) => r.favorite);
+  const favorites = listRecipes(userId).filter((r) => r.favorite);
 
   let created = 0;
   for (const [index, slot] of targets.entries()) {
@@ -237,8 +245,8 @@ async function fillWithNovelRecipes(args: {
     // otherwise run MiniLM twice over identical text for each one.
     const queryVector = await embedQuery(query);
     const [exemplars, contextNotes] = await Promise.all([
-      similarFavorites(query, favorites, 3, queryVector),
-      similarContext(query, 3, queryVector),
+      similarFavorites(userId, query, favorites, 3, queryVector),
+      similarContext(userId, query, 3, queryVector),
     ]);
 
     try {
@@ -248,13 +256,13 @@ async function fillWithNovelRecipes(args: {
           profile,
           trainingDay: isTrainingDay(profile, dayOfWeekFor(slot.date)),
           excluded,
-          config: getDietaryConfig(),
+          config: getDietaryConfig(userId),
           exemplars,
           contextNotes,
         },
       );
 
-      const recipe = insertRecipe(result.recipe, {
+      const recipe = insertRecipe(userId, result.recipe, {
         source: "ai",
         promptHash: result.promptHash,
         modelString: result.modelString,
@@ -262,6 +270,7 @@ async function fillWithNovelRecipes(args: {
 
       // Auto-assign so the grocery list updates immediately.
       writeSlots(
+        userId,
         [{ date: slot.date, meal: slot.meal, mealSource: "cook", recipeId: recipe.id }],
         true,
       );

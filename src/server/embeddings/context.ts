@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
-import { asc, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, sqlite, vectorSearchAvailable } from "~/server/db/index";
 import { contextChunks } from "~/server/db/schema";
 import { loggerFor } from "~/server/logger";
-import { embed } from "~/server/embeddings/index";
+import { embed, nearestForUser } from "~/server/embeddings/index";
+import { type UserId } from "~/server/identity";
 
 /**
- * Retrieval over the free-text context file.
+ * Retrieval over each user's free-text notes (see `~/server/notes`).
  *
- * `nutrition-context.md` is capped at 256 KB — roughly 64k tokens, which is far
+ * The notes are capped at 256 KB — roughly 64k tokens, which is far
  * too much to put in front of the model on every generation, and most of it is
  * irrelevant to any one recipe. So it is chunked, embedded, and only the pieces
  * that resemble the current request are injected.
@@ -104,10 +105,10 @@ function embeddingTextFor(chunk: ContextChunk): string {
 const asVecKey = (chunkId: number): bigint => BigInt(chunkId);
 
 /**
- * Rebuilds the whole index from the file's current contents.
+ * Rebuilds one user's index from their notes' current contents.
  *
- * A full rebuild rather than a diff: the file is small, edits move chunk
- * boundaries around anyway, and a stale chunk that no longer exists in the file
+ * A full rebuild rather than a diff: the notes are small, edits move chunk
+ * boundaries around anyway, and a stale chunk that no longer exists in them
  * would silently keep influencing generation.
  */
 /**
@@ -120,10 +121,10 @@ const asVecKey = (chunkId: number): bigint => BigInt(chunkId);
  */
 let reindexQueue: Promise<unknown> = Promise.resolve();
 
-export function reindexContext(markdown: string): Promise<number> {
+export function reindexContext(userId: UserId, markdown: string): Promise<number> {
   const run = reindexQueue.then(
-    () => rebuildContextIndex(markdown),
-    () => rebuildContextIndex(markdown),
+    () => rebuildContextIndex(userId, markdown),
+    () => rebuildContextIndex(userId, markdown),
   );
   // Keep the chain alive after a rejection, or one failure blocks every save
   // that follows it.
@@ -131,18 +132,26 @@ export function reindexContext(markdown: string): Promise<number> {
   return run;
 }
 
-async function rebuildContextIndex(markdown: string): Promise<number> {
+async function rebuildContextIndex(userId: UserId, markdown: string): Promise<number> {
   // Clear first, and unconditionally. Returning early on an unavailable
   // extension used to leave the previous index in place, so notes edited while
   // sqlite-vec could not load stayed indexed under their old text — and were
   // retrieved as if current the next time it did load. An empty index is
   // wrong in the harmless direction; a stale one is not.
-  db.delete(contextChunks).run();
+  // Only this user's chunks: the vectors go first, while their ids can still
+  // be found by owner.
+  const oldIds = db
+    .select({ id: contextChunks.id })
+    .from(contextChunks)
+    .where(eq(contextChunks.userId, userId))
+    .all()
+    .map((row) => row.id);
   if (vectorSearchAvailable()) {
-    sqlite.prepare("DELETE FROM vec_context").run();
-  } else {
-    return 0;
+    const deleteVector = sqlite.prepare("DELETE FROM vec_context WHERE chunk_id = ?");
+    for (const id of oldIds) deleteVector.run(asVecKey(id));
   }
+  db.delete(contextChunks).where(eq(contextChunks.userId, userId)).run();
+  if (!vectorSearchAvailable()) return 0;
 
   const chunks = chunkContext(markdown);
   if (chunks.length === 0) return 0;
@@ -161,6 +170,7 @@ async function rebuildContextIndex(markdown: string): Promise<number> {
     const row = db
       .insert(contextChunks)
       .values({
+        userId,
         ordinal: chunk.ordinal,
         heading: chunk.heading,
         body: chunk.body,
@@ -178,17 +188,18 @@ async function rebuildContextIndex(markdown: string): Promise<number> {
     indexed += 1;
   }
 
-  log.info({ chunks: chunks.length, indexed }, "context reindexed");
+  log.info({ userId, chunks: chunks.length, indexed }, "context reindexed");
   return indexed;
 }
 
 /**
- * Top-k context chunks resembling a generation request.
+ * Top-k of this user's context chunks resembling a generation request.
  *
- * Returned in file order rather than by score, so several retrieved passages
+ * Returned in note order rather than by score, so several retrieved passages
  * read the way they were written instead of in similarity order.
  */
 export async function similarContext(
+  userId: UserId,
   query: string,
   k = 3,
   queryVector?: Float32Array | null,
@@ -198,29 +209,21 @@ export async function similarContext(
   const vector = queryVector === undefined ? await embed(query) : queryVector;
   if (!vector) return [];
 
-  const hits = sqlite
-    .prepare(
-      `SELECT chunk_id AS chunkId
-       FROM vec_context
-       WHERE embedding MATCH ? AND k = ?
-       ORDER BY distance`,
-    )
-    .all(
-      Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength),
-      k,
-    ) as { chunkId: number }[];
-
+  const mine = db
+    .select({ id: contextChunks.id })
+    .from(contextChunks)
+    .where(eq(contextChunks.userId, userId))
+    .all()
+    .map((row) => row.id);
+  const hits = nearestForUser("vec_context", "chunk_id", vector, mine, k).map(
+    (hit) => hit.id,
+  );
   if (hits.length === 0) return [];
 
   const rows = db
     .select()
     .from(contextChunks)
-    .where(
-      inArray(
-        contextChunks.id,
-        hits.map((h) => h.chunkId),
-      ),
-    )
+    .where(and(eq(contextChunks.userId, userId), inArray(contextChunks.id, hits)))
     .orderBy(asc(contextChunks.ordinal))
     .all();
 

@@ -10,7 +10,7 @@ import { Card } from "~/components/molecules";
 /**
  * The context bridge.
  *
- * A gitignored markdown file for the things that don't fit a schema, plus a
+ * Your own markdown notes for the things that don't fit a schema, plus a
  * one-click JSON export so the data is portable rather than trapped in a
  * SQLite file on one server.
  */
@@ -52,10 +52,10 @@ export default function ContextPage() {
         <div>
           <PageTitle>Context</PageTitle>
           <p className="text-sm text-ink-muted">
-            <code>nutrition-context.md</code> — gitignored.{" "}
+            Your own notes; nobody else signed in can see them.{" "}
             {context.data?.exists
-              ? "Editing the existing file."
-              : "Not created yet; showing the committed example as a starting point."}
+              ? "Editing your saved notes."
+              : "Not saved yet; showing an example as a starting point."}
           </p>
         </div>
         <div className="flex items-center gap-2">

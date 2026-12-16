@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "./index";
 import { constraints, ingredientTags } from "./schema";
 import {
@@ -11,6 +11,7 @@ import {
   type IngredientTag,
   type StoredConstraint,
 } from "~/lib/constraints";
+import { type UserId } from "~/server/identity";
 
 /**
  * The dietary configuration store.
@@ -20,13 +21,16 @@ import {
  * what the rules are — the same reason the verifier reuses the planner's rule
  * functions rather than reimplementing them.
  *
- * Everything here starts empty. The committed repository has no rules.
+ * Everything here starts empty. The committed repository has no rules. Every
+ * function is scoped to one user: rules are personal, and an id from a request
+ * only ever matches a row its own user owns.
  */
 
-export function listConstraints(): StoredConstraint[] {
+export function listConstraints(userId: UserId): StoredConstraint[] {
   return db
     .select()
     .from(constraints)
+    .where(eq(constraints.userId, userId))
     .orderBy(constraints.id)
     .all()
     .flatMap((row) => {
@@ -46,49 +50,62 @@ export function listConstraints(): StoredConstraint[] {
     });
 }
 
-export function getDietaryConfig(): DietaryConfig {
-  return resolveConfig(listConstraints());
+export function getDietaryConfig(userId: UserId): DietaryConfig {
+  return resolveConfig(listConstraints(userId));
 }
 
 /** Short hash of the active config, recorded next to `promptHash`. */
-export function configHash(config: DietaryConfig = getDietaryConfig()): string {
+export function configHash(config: DietaryConfig): string {
   return createHash("sha256").update(configFingerprint(config)).digest("hex").slice(0, 16);
 }
 
-export function addConstraint(constraint: Constraint): StoredConstraint[] {
+export function addConstraint(userId: UserId, constraint: Constraint): StoredConstraint[] {
   db.insert(constraints)
-    .values({ kind: constraint.kind, payload: constraint, active: true })
+    .values({ userId, kind: constraint.kind, payload: constraint, active: true })
     .run();
-  return listConstraints();
+  return listConstraints(userId);
 }
 
-export function addConstraints(list: readonly Constraint[]): StoredConstraint[] {
+export function addConstraints(
+  userId: UserId,
+  list: readonly Constraint[],
+): StoredConstraint[] {
   for (const constraint of list) {
     db.insert(constraints)
-      .values({ kind: constraint.kind, payload: constraint, active: true })
+      .values({ userId, kind: constraint.kind, payload: constraint, active: true })
       .run();
   }
-  return listConstraints();
+  return listConstraints(userId);
 }
 
-export function setConstraintActive(id: number, active: boolean): StoredConstraint[] {
-  db.update(constraints).set({ active }).where(eq(constraints.id, id)).run();
-  return listConstraints();
+export function setConstraintActive(
+  userId: UserId,
+  id: number,
+  active: boolean,
+): StoredConstraint[] {
+  db.update(constraints)
+    .set({ active })
+    .where(and(eq(constraints.id, id), eq(constraints.userId, userId)))
+    .run();
+  return listConstraints(userId);
 }
 
-export function removeConstraint(id: number): StoredConstraint[] {
-  db.delete(constraints).where(eq(constraints.id, id)).run();
-  return listConstraints();
+export function removeConstraint(userId: UserId, id: number): StoredConstraint[] {
+  db.delete(constraints)
+    .where(and(eq(constraints.id, id), eq(constraints.userId, userId)))
+    .run();
+  return listConstraints(userId);
 }
 
 // ---------------------------------------------------------------------------
 // Tag vocabulary
 // ---------------------------------------------------------------------------
 
-export function listIngredientTags(): IngredientTag[] {
+export function listIngredientTags(userId: UserId): IngredientTag[] {
   return db
     .select()
     .from(ingredientTags)
+    .where(eq(ingredientTags.userId, userId))
     .orderBy(ingredientTags.name)
     .all()
     .map((row) => ({
@@ -98,18 +115,24 @@ export function listIngredientTags(): IngredientTag[] {
     }));
 }
 
-export function addIngredientTag(name: string, matchPatterns: string[]): IngredientTag[] {
+export function addIngredientTag(
+  userId: UserId,
+  name: string,
+  matchPatterns: string[],
+): IngredientTag[] {
   db.insert(ingredientTags)
-    .values({ name: name.trim().toLowerCase(), matchPatterns })
+    .values({ userId, name: name.trim().toLowerCase(), matchPatterns })
     .onConflictDoUpdate({
-      target: ingredientTags.name,
+      target: [ingredientTags.userId, ingredientTags.name],
       set: { matchPatterns },
     })
     .run();
-  return listIngredientTags();
+  return listIngredientTags(userId);
 }
 
-export function removeIngredientTag(id: number): IngredientTag[] {
-  db.delete(ingredientTags).where(eq(ingredientTags.id, id)).run();
-  return listIngredientTags();
+export function removeIngredientTag(userId: UserId, id: number): IngredientTag[] {
+  db.delete(ingredientTags)
+    .where(and(eq(ingredientTags.id, id), eq(ingredientTags.userId, userId)))
+    .run();
+  return listIngredientTags(userId);
 }

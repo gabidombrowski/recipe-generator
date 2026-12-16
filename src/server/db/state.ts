@@ -7,26 +7,26 @@ import {
   type Profile,
   type Settings,
 } from "~/lib/schemas";
+import { type UserId } from "~/server/identity";
 
 /**
- * Access to the two singleton rows.
+ * Access to each user's profile and settings rows.
  *
- * Both are created during seeding, so the getters should always find a row —
- * but they fall back to the neutral defaults rather than throwing, because a
- * missing profile should render the setup wizard, not a 500.
+ * Both are created when a user is first seen (see `seedUser`), so the getters
+ * should always find a row — but they fall back to the neutral defaults rather
+ * than throwing, because a missing profile should render the setup wizard, not
+ * a 500.
  */
 
-const SINGLETON_ID = 1;
-
 /**
- * Reads a singleton, tolerating a database that has not been migrated yet.
+ * Reads a row, tolerating a database that has not been migrated yet.
  *
  * A missing table means the app is starting for the very first time, or was
  * built before its volume was mounted. Falling back to the neutral defaults
  * renders the setup wizard, which is the correct thing to show — far better
  * than a 500 on the one screen that could fix the problem.
  */
-function readSingleton<T>(read: () => T | undefined): T | undefined {
+function readRow<T>(read: () => T | undefined): T | undefined {
   try {
     return read();
   } catch {
@@ -34,10 +34,11 @@ function readSingleton<T>(read: () => T | undefined): T | undefined {
   }
 }
 
-export function getProfile(): Profile {
-  const row = readSingleton(() => db.query.profile.findFirst().sync());
+export function getProfile(userId: UserId): Profile {
+  const row = readRow(() =>
+    db.query.profile.findFirst({ where: eq(profile.userId, userId) }).sync(),
+  );
   if (!row) return DEFAULT_PROFILE;
-
   return {
     weightKg: row.weightKg,
     heightCm: row.heightCm,
@@ -57,10 +58,11 @@ export interface SettingsWithSetup extends Settings {
   setupComplete: boolean;
 }
 
-export function getSettings(): SettingsWithSetup {
-  const row = readSingleton(() => db.query.settings.findFirst().sync());
+export function getSettings(userId: UserId): SettingsWithSetup {
+  const row = readRow(() =>
+    db.query.settings.findFirst({ where: eq(settings.userId, userId) }).sync(),
+  );
   if (!row) return { ...DEFAULT_SETTINGS, setupComplete: false };
-
   return {
     shoppingDay: row.shoppingDay,
     generationDay: row.generationDay,
@@ -85,27 +87,35 @@ export function getSettings(): SettingsWithSetup {
   };
 }
 
-export function updateProfile(next: Profile): Profile {
-  db.update(profile)
-    .set({ ...next, updatedAt: new Date().toISOString() })
-    .where(eq(profile.id, SINGLETON_ID))
-    .run();
-  return getProfile();
+/** Every user with a settings row: whom the scheduler plans for. */
+export function listUserIds(): UserId[] {
+  const rows =
+    readRow(() => db.select({ userId: settings.userId }).from(settings).all()) ?? [];
+  // `''` marks rows from before per-user data that no owner has claimed yet.
+  return rows.map((row) => row.userId).filter((id) => id !== "");
 }
 
-export function updateSettings(next: Settings): SettingsWithSetup {
+export function updateProfile(userId: UserId, next: Profile): Profile {
+  db.update(profile)
+    .set({ ...next, updatedAt: new Date().toISOString() })
+    .where(eq(profile.userId, userId))
+    .run();
+  return getProfile(userId);
+}
+
+export function updateSettings(userId: UserId, next: Settings): SettingsWithSetup {
   db.update(settings)
     .set({ ...next, updatedAt: new Date().toISOString() })
-    .where(eq(settings.id, SINGLETON_ID))
+    .where(eq(settings.userId, userId))
     .run();
-  return getSettings();
+  return getSettings(userId);
 }
 
 /** Marks first-run setup finished. */
-export function completeSetup(): void {
+export function completeSetup(userId: UserId): void {
   db.update(settings)
     .set({ setupComplete: true })
-    .where(eq(settings.id, SINGLETON_ID))
+    .where(eq(settings.userId, userId))
     .run();
 }
 
@@ -117,9 +127,9 @@ export function completeSetup(): void {
  * you the profile you entered months ago. Clearing data is what the Kitchen and
  * Settings pages are for, individually and on purpose.
  */
-export function reopenSetup(): void {
+export function reopenSetup(userId: UserId): void {
   db.update(settings)
     .set({ setupComplete: false })
-    .where(eq(settings.id, SINGLETON_ID))
+    .where(eq(settings.userId, userId))
     .run();
 }

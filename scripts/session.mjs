@@ -35,11 +35,21 @@ export async function mintSession() {
     process.exit(1);
   }
 
-  const accountId = env.ALLOWED_GITHUB_ID?.split(",")[0]?.trim();
-  if (!accountId) {
+  const allowed = (env.ALLOWED_GITHUB_ID ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (allowed.length === 0) {
     console.error(
       "ALLOWED_GITHUB_ID is not set in .env — the allowlist would reject every identity.",
     );
+    process.exit(1);
+  }
+  // `DEV_AS=<id>` signs in as another allowlisted person, to check that each
+  // sees only their own data. The default is the first id, as before.
+  const accountId = env.DEV_AS?.trim() || allowed[0];
+  if (!allowed.includes(accountId)) {
+    console.error(`DEV_AS=${accountId} is not in ALLOWED_GITHUB_ID; sign-in would be refused.`);
     process.exit(1);
   }
 

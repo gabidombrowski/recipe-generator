@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, router } from "../init";
 import {
@@ -67,9 +68,9 @@ function matchesKeyword(recipe: Recipe, keyword: string): boolean {
 }
 
 export const recipesRouter = router({
-  list: protectedProcedure.input(filterSchema).query(async ({ input }) => {
-    const excluded = excludedLower();
-    let recipes = listRecipes();
+  list: protectedProcedure.input(filterSchema).query(async ({ ctx, input }) => {
+    const excluded = excludedLower(ctx.userId);
+    let recipes = listRecipes(ctx.userId);
 
     // Excluded recipes are always *flagged*; hiding them is the user's choice.
     const flagged = recipes.map((recipe) => ({
@@ -117,8 +118,8 @@ export const recipesRouter = router({
       // the dropdown could never offer a cuisine you had not already cooked.
       cuisines: [
         ...new Set([
-          ...getSettings().cuisines,
-          ...listRecipes().map((r) => r.cuisine),
+          ...getSettings(ctx.userId).cuisines,
+          ...listRecipes(ctx.userId).map((r) => r.cuisine),
         ]),
       ].sort(),
     };
@@ -126,7 +127,7 @@ export const recipesRouter = router({
 
   byId: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .query(({ input }) => getRecipe(input.id)),
+    .query(({ ctx, input }) => getRecipe(ctx.userId, input.id)),
 
   /**
    * Natural-language search. Falls back to keyword matching when the embedding
@@ -142,8 +143,8 @@ export const recipesRouter = router({
         savedOnly: z.boolean().default(true),
       }),
     )
-    .query(async ({ input }) => {
-      const all = input.savedOnly ? listRecipes().filter(isSaved) : listRecipes();
+    .query(async ({ ctx, input }) => {
+      const all = input.savedOnly ? listRecipes(ctx.userId).filter(isSaved) : listRecipes(ctx.userId);
 
       if (!(await embeddingsAvailable())) {
         return {
@@ -159,6 +160,7 @@ export const recipesRouter = router({
       // ones, so filtering the hits afterwards would let them consume the limit
       // and return fewer results than asked for. Over-fetch, then trim.
       const hits = await semanticSearch(
+        ctx.userId,
         input.query,
         input.savedOnly ? Math.min(input.limit * 3, 50) : input.limit,
       );
@@ -174,13 +176,18 @@ export const recipesRouter = router({
 
   setFavorite: protectedProcedure
     .input(z.object({ id: z.number().int().positive(), favorite: z.boolean() }))
-    .mutation(({ input }) => setFavorite(input.id, input.favorite)),
+    .mutation(({ ctx, input }) => setFavorite(ctx.userId, input.id, input.favorite)),
 
   remove: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => {
+    .mutation(({ ctx, input }) => {
+      // Ownership first: the embedding is keyed by recipe id alone, so deleting
+      // it for someone else's id would quietly break their search.
+      if (!getRecipe(ctx.userId, input.id)) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "No such recipe." });
+      }
       deleteRecipeEmbedding(input.id);
-      deleteRecipe(input.id);
+      deleteRecipe(ctx.userId, input.id);
       return { ok: true };
     }),
 });

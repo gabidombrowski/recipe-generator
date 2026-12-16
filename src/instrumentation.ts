@@ -33,9 +33,15 @@ export async function register(): Promise<void> {
       usedLocalSeed: seed.usedLocalSeed,
       recipesCreated: seed.recipesCreated,
       pantryCreated: seed.pantryCreated,
+      usersSeeded: seed.usersSeeded,
+      legacyRowsClaimed: seed.legacyRowsClaimed,
     },
     "database ready",
   );
+  if (!process.env.OWNER_GITHUB_ID?.trim()) {
+    // Data from before per-user rows stays hidden until someone owns it.
+    log.warn("OWNER_GITHUB_ID is not set; any data from before per-user accounts stays unclaimed");
+  }
 
   registerScheduler();
 }

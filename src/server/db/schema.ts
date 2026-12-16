@@ -34,10 +34,20 @@ import {
  * compile-time claim, the other a runtime check on data that has been through
  * a text column.
  *
- * `profile` and `settings` are singletons pinned to id 1. A one-row table is
+ * `profile` and `settings` hold one row per user. A one-row-per-user table is
  * clumsier than a key/value store to write but far better to read: the columns
  * are the schema, and a typo in a setting name is a compile error.
+ *
+ * Every user-owned row carries `user_id`: the GitHub numeric account id the
+ * session is keyed on (see `~/server/auth`). It has no default in this schema,
+ * on purpose: an insert that forgets whose row it is fails to compile rather
+ * than landing in a shared bucket. The migration that added the column gave
+ * existing rows `''`, which no signed-in user ever matches until
+ * `claimLegacyRows` hands them to `OWNER_GITHUB_ID`.
  */
+
+/** The owning user's GitHub numeric id. Required on every insert. */
+const userId = () => text("user_id").notNull();
 
 const timestamp = (name: string) =>
   text(name)
@@ -45,83 +55,93 @@ const timestamp = (name: string) =>
     .default(sql`(current_timestamp)`);
 
 // ---------------------------------------------------------------------------
-// Profile & settings (singletons)
+// Profile & settings (one row per user)
 // ---------------------------------------------------------------------------
 
-export const profile = sqliteTable("profile", {
-  id: integer("id").primaryKey(),
-  weightKg: real("weight_kg").notNull(),
-  heightCm: real("height_cm").notNull(),
-  age: integer("age").notNull(),
-  sex: text("sex").$type<Sex>().notNull(),
-  activityFactor: real("activity_factor").notNull(),
-  deficitKcal: real("deficit_kcal").notNull(),
-  proteinPerKg: real("protein_per_kg").notNull(),
-  fatPerKg: real("fat_per_kg").notNull(),
-  trainingDays: text("training_days", { mode: "json" })
-    .$type<DayOfWeek[]>()
-    .notNull(),
-  cookDays: text("cook_days", { mode: "json" }).$type<DayOfWeek[]>().notNull(),
-  assemblyDays: text("assembly_days", { mode: "json" })
-    .$type<DayOfWeek[]>()
-    .notNull(),
-  updatedAt: timestamp("updated_at"),
-});
+export const profile = sqliteTable(
+  "profile",
+  {
+    id: integer("id").primaryKey(),
+    userId: userId(),
+    weightKg: real("weight_kg").notNull(),
+    heightCm: real("height_cm").notNull(),
+    age: integer("age").notNull(),
+    sex: text("sex").$type<Sex>().notNull(),
+    activityFactor: real("activity_factor").notNull(),
+    deficitKcal: real("deficit_kcal").notNull(),
+    proteinPerKg: real("protein_per_kg").notNull(),
+    fatPerKg: real("fat_per_kg").notNull(),
+    trainingDays: text("training_days", { mode: "json" })
+      .$type<DayOfWeek[]>()
+      .notNull(),
+    cookDays: text("cook_days", { mode: "json" }).$type<DayOfWeek[]>().notNull(),
+    assemblyDays: text("assembly_days", { mode: "json" })
+      .$type<DayOfWeek[]>()
+      .notNull(),
+    updatedAt: timestamp("updated_at"),
+  },
+  (t) => [uniqueIndex("profile_user_unique").on(t.userId)],
+);
 
-export const settings = sqliteTable("settings", {
-  id: integer("id").primaryKey(),
-  shoppingDay: text("shopping_day").$type<DayOfWeek>().notNull(),
-  generationDay: text("generation_day").$type<DayOfWeek>().notNull(),
-  generationTime: text("generation_time").notNull(),
-  timezone: text("timezone").notNull(),
-  aiNovelRecipesPerWeek: integer("ai_novel_recipes_per_week").notNull(),
-  repeatWindowWeeks: integer("repeat_window_weeks").notNull(),
-  plannerMode: text("planner_mode").$type<PlannerMode>().notNull(),
-  /** Which format the grocery list's copy button produces. */
-  groceryCopyFormat: text("grocery_copy_format")
-    .$type<GroceryCopyFormat>()
-    .notNull()
-    .default("text"),
-  /** kg/cm or lb/ft-in in the UI. Stored values are always metric. */
-  units: text("units").$type<UnitSystem>().notNull().default("metric"),
-  /** The user's cuisine palette; drives pickers and the AI filler's rotation. */
-  cuisines: text("cuisines", { mode: "json" })
-    .$type<string[]>()
-    .notNull()
-    .default(sql`'[]'`),
-  /** The meals eaten each day; daily targets divide across them. */
-  meals: text("meals", { mode: "json" })
-    .$type<string[]>()
-    .notNull()
-    .default(sql`'[]'`),
-  /** Which of `meals` the scheduler fills; each gets a slot per day. */
-  plannedMeals: text("planned_meals", { mode: "json" })
-    .$type<string[]>()
-    .notNull()
-    .default(sql`'[]'`),
-  /** The one meal carrying the cook -> leftover cycle. */
-  mainMeal: text("main_meal").notNull().default("Dinner"),
-  /** Whether the weekly cron plans the week at all. */
-  scheduledRunsEnabled: integer("scheduled_runs_enabled", { mode: "boolean" })
-    .notNull()
-    .default(true),
-  /**
-   * Master switch for every Claude API call: manual generation, library fill,
-   * the rule extractor, the agentic planner and AI recipes in scheduled runs.
-   * Off, the app behaves exactly as if no API key were set — and costs nothing.
-   */
-  aiEnabled: integer("ai_enabled", { mode: "boolean" }).notNull().default(true),
-  /** Default people eating each meal, by meal name; a missing meal is 1. */
-  mealServings: text("meal_servings", { mode: "json" })
-    .$type<Record<string, number>>()
-    .notNull()
-    .default(sql`'{}'`),
-  /** Flipped once the first-run wizard completes or a local seed is loaded. */
-  setupComplete: integer("setup_complete", { mode: "boolean" })
-    .notNull()
-    .default(false),
-  updatedAt: timestamp("updated_at"),
-});
+export const settings = sqliteTable(
+  "settings",
+  {
+    id: integer("id").primaryKey(),
+    userId: userId(),
+    shoppingDay: text("shopping_day").$type<DayOfWeek>().notNull(),
+    generationDay: text("generation_day").$type<DayOfWeek>().notNull(),
+    generationTime: text("generation_time").notNull(),
+    timezone: text("timezone").notNull(),
+    aiNovelRecipesPerWeek: integer("ai_novel_recipes_per_week").notNull(),
+    repeatWindowWeeks: integer("repeat_window_weeks").notNull(),
+    plannerMode: text("planner_mode").$type<PlannerMode>().notNull(),
+    /** Which format the grocery list's copy button produces. */
+    groceryCopyFormat: text("grocery_copy_format")
+      .$type<GroceryCopyFormat>()
+      .notNull()
+      .default("text"),
+    /** kg/cm or lb/ft-in in the UI. Stored values are always metric. */
+    units: text("units").$type<UnitSystem>().notNull().default("metric"),
+    /** The user's cuisine palette; drives pickers and the AI filler's rotation. */
+    cuisines: text("cuisines", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    /** The meals eaten each day; daily targets divide across them. */
+    meals: text("meals", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    /** Which of `meals` the scheduler fills; each gets a slot per day. */
+    plannedMeals: text("planned_meals", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    /** The one meal carrying the cook -> leftover cycle. */
+    mainMeal: text("main_meal").notNull().default("Dinner"),
+    /** Whether the weekly cron plans the week at all. */
+    scheduledRunsEnabled: integer("scheduled_runs_enabled", { mode: "boolean" })
+      .notNull()
+      .default(true),
+    /**
+     * Master switch for every Claude API call: manual generation, library fill,
+     * the rule extractor, the agentic planner and AI recipes in scheduled runs.
+     * Off, the app behaves exactly as if no API key were set — and costs nothing.
+     */
+    aiEnabled: integer("ai_enabled", { mode: "boolean" }).notNull().default(true),
+    /** Default people eating each meal, by meal name; a missing meal is 1. */
+    mealServings: text("meal_servings", { mode: "json" })
+      .$type<Record<string, number>>()
+      .notNull()
+      .default(sql`'{}'`),
+    /** Flipped once the first-run wizard completes or a local seed is loaded. */
+    setupComplete: integer("setup_complete", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    updatedAt: timestamp("updated_at"),
+  },
+  (t) => [uniqueIndex("settings_user_unique").on(t.userId)],
+);
 
 // ---------------------------------------------------------------------------
 // Recipes
@@ -131,6 +151,7 @@ export const recipes = sqliteTable(
   "recipes",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     name: text("name").notNull(),
     cuisine: text("cuisine").notNull(),
     cookMinutes: integer("cook_minutes").notNull(),
@@ -162,7 +183,7 @@ export const recipes = sqliteTable(
     createdAt: timestamp("created_at"),
   },
   (t) => [
-    uniqueIndex("recipes_name_unique").on(t.name),
+    uniqueIndex("recipes_user_name_unique").on(t.userId, t.name),
     index("recipes_meal_type_idx").on(t.mealType),
     index("recipes_favorite_idx").on(t.favorite),
   ],
@@ -193,14 +214,32 @@ export const recipeEmbeddings = sqliteTable("recipe_embeddings", {
  * and retrieving only the relevant parts is what makes free-text notes usable
  * as context rather than as an all-or-nothing paste.
  */
-export const contextChunks = sqliteTable("context_chunks", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  /** Position in the source file, so retrieved chunks can be shown in order. */
-  ordinal: integer("ordinal").notNull(),
-  /** The markdown heading this chunk sat under, if any. Embedded with the body. */
-  heading: text("heading"),
-  body: text("body").notNull(),
-  contentHash: text("content_hash").notNull(),
+export const contextChunks = sqliteTable(
+  "context_chunks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
+    /** Position in the source file, so retrieved chunks can be shown in order. */
+    ordinal: integer("ordinal").notNull(),
+    /** The markdown heading this chunk sat under, if any. Embedded with the body. */
+    heading: text("heading"),
+    body: text("body").notNull(),
+    contentHash: text("content_hash").notNull(),
+    updatedAt: timestamp("updated_at"),
+  },
+  (t) => [index("context_chunks_user_idx").on(t.userId)],
+);
+
+/**
+ * Each user's free-text notes: the source `context_chunks` is cut from.
+ *
+ * This used to be one `nutrition-context.md` file in the app's working
+ * directory, which only works while there is one person. The file is still
+ * read once, to import the owner's existing notes (see `~/server/notes`).
+ */
+export const contextNotes = sqliteTable("context_notes", {
+  userId: text("user_id").primaryKey(),
+  body: text("body").notNull().default(""),
   updatedAt: timestamp("updated_at"),
 });
 
@@ -212,6 +251,7 @@ export const planSlots = sqliteTable(
   "plan_slots",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     date: text("date").notNull(),
     /** Which meal of the day this slot is, e.g. "Dinner". */
     meal: text("meal").notNull().default("Dinner"),
@@ -232,7 +272,7 @@ export const planSlots = sqliteTable(
     // alone, which *was* the "the app plans one meal a day" assumption — the
     // schema enforced it, so nothing above it could have planned breakfast even
     // if it wanted to.
-    uniqueIndex("plan_slots_date_meal_unique").on(t.date, t.meal),
+    uniqueIndex("plan_slots_user_date_meal_unique").on(t.userId, t.date, t.meal),
     index("plan_slots_recipe_idx").on(t.recipeId),
   ],
 );
@@ -241,6 +281,7 @@ export const schedulerRuns = sqliteTable(
   "scheduler_runs",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     startedAt: timestamp("started_at"),
     finishedAt: text("finished_at"),
     weekStart: text("week_start").notNull(),
@@ -257,7 +298,10 @@ export const schedulerRuns = sqliteTable(
       .notNull()
       .default(sql`'[]'`),
   },
-  (t) => [index("scheduler_runs_week_idx").on(t.weekStart)],
+  (t) => [
+    index("scheduler_runs_week_idx").on(t.weekStart),
+    index("scheduler_runs_user_idx").on(t.userId),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -268,12 +312,15 @@ export const excludedIngredients = sqliteTable(
   "excluded_ingredients",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     name: text("name").notNull(),
     /** Lowercased `name`, so matching is case-insensitive in plain SQL. */
     nameLower: text("name_lower").notNull(),
     createdAt: timestamp("created_at"),
   },
-  (t) => [uniqueIndex("excluded_ingredients_name_unique").on(t.nameLower)],
+  (t) => [
+    uniqueIndex("excluded_ingredients_user_name_unique").on(t.userId, t.nameLower),
+  ],
 );
 
 /**
@@ -292,12 +339,16 @@ export const constraints = sqliteTable(
   "constraints",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     kind: text("kind").$type<ConstraintKind>().notNull(),
     payload: text("payload", { mode: "json" }).$type<Constraint>().notNull(),
     active: integer("active", { mode: "boolean" }).notNull().default(true),
     createdAt: timestamp("created_at"),
   },
-  (t) => [index("constraints_kind_idx").on(t.kind)],
+  (t) => [
+    index("constraints_kind_idx").on(t.kind),
+    index("constraints_user_idx").on(t.userId),
+  ],
 );
 
 /**
@@ -311,6 +362,7 @@ export const ingredientTags = sqliteTable(
   "ingredient_tags",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     name: text("name").notNull(),
     matchPatterns: text("match_patterns", { mode: "json" })
       .$type<string[]>()
@@ -318,30 +370,35 @@ export const ingredientTags = sqliteTable(
       .default(sql`'[]'`),
     createdAt: timestamp("created_at"),
   },
-  (t) => [uniqueIndex("ingredient_tags_name_unique").on(t.name)],
+  (t) => [uniqueIndex("ingredient_tags_user_name_unique").on(t.userId, t.name)],
 );
 
 export const pantryStaples = sqliteTable(
   "pantry_staples",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     name: text("name").notNull(),
     onHand: integer("on_hand", { mode: "boolean" }).notNull().default(false),
   },
-  (t) => [uniqueIndex("pantry_staples_name_unique").on(t.name)],
+  (t) => [uniqueIndex("pantry_staples_user_name_unique").on(t.userId, t.name)],
 );
 
 export const leftoverItems = sqliteTable(
   "leftover_items",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     recipeName: text("recipe_name").notNull(),
     cookedDate: text("cooked_date").notNull(),
     storage: text("storage").$type<Storage>().notNull(),
     portions: integer("portions").notNull().default(1),
     createdAt: timestamp("created_at"),
   },
-  (t) => [index("leftover_items_cooked_date_idx").on(t.cookedDate)],
+  (t) => [
+    index("leftover_items_cooked_date_idx").on(t.cookedDate),
+    index("leftover_items_user_idx").on(t.userId),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -357,12 +414,19 @@ export const groceryChecks = sqliteTable(
   "grocery_checks",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     weekStart: text("week_start").notNull(),
     /** Stable identity of a merged line: `name|unit`, lowercased. */
     lineKey: text("line_key").notNull(),
     checked: integer("checked", { mode: "boolean" }).notNull().default(false),
   },
-  (t) => [uniqueIndex("grocery_checks_week_line_unique").on(t.weekStart, t.lineKey)],
+  (t) => [
+    uniqueIndex("grocery_checks_user_week_line_unique").on(
+      t.userId,
+      t.weekStart,
+      t.lineKey,
+    ),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -373,6 +437,7 @@ export const generationFeedback = sqliteTable(
   "generation_feedback",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: userId(),
     recipeId: integer("recipe_id")
       .notNull()
       .references(() => recipes.id, { onDelete: "cascade" }),
@@ -384,7 +449,10 @@ export const generationFeedback = sqliteTable(
       .default(false),
     createdAt: timestamp("created_at"),
   },
-  (t) => [index("generation_feedback_recipe_idx").on(t.recipeId)],
+  (t) => [
+    index("generation_feedback_recipe_idx").on(t.recipeId),
+    index("generation_feedback_user_idx").on(t.userId),
+  ],
 );
 
 // ---------------------------------------------------------------------------

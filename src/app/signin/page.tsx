@@ -21,7 +21,7 @@ export default async function SignInPage({
       <Card className="w-full">
         <PageTitle>Recipe Generator</PageTitle>
         <p className="mt-2 text-sm text-ink-muted">
-          A single-user app. Sign-in is restricted to one GitHub account.
+          Invite only. Sign-in is restricted to allowed GitHub accounts.
         </p>
 
         {error && (

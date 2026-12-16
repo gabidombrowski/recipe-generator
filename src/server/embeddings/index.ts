@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db, sqlite, vectorSearchAvailable } from "~/server/db/index";
-import { recipeEmbeddings } from "~/server/db/schema";
+import { recipeEmbeddings, recipes } from "~/server/db/schema";
 import { EMBEDDING_DIMENSIONS } from "~/server/db/schema";
 import { loggerFor } from "~/server/logger";
 import { type Recipe } from "~/lib/schemas";
+import { type UserId } from "~/server/identity";
 
 /**
  * Semantic search over the recipe library.
@@ -155,6 +156,55 @@ export function deleteRecipeEmbedding(recipeId: number): void {
   db.delete(recipeEmbeddings).where(eq(recipeEmbeddings.recipeId, recipeId)).run();
 }
 
+/**
+ * vec0's ceiling on `k` (sqlite-vec's `SQLITE_VEC_VEC0_K_MAX`). The per-user
+ * search below asks for every row, so a table past this size would start
+ * missing results; it is far beyond what one household's recipes reach.
+ */
+const VEC0_MAX_K = 4096;
+
+/**
+ * Nearest rows to `vector` among `allowedIds`, closest first, at most `k`.
+ *
+ * The vec0 tables hold every user's vectors with no owner column, and their
+ * KNN is a global top-k: asking for k and filtering afterwards could return
+ * none of this user's rows if someone else's were all closer. vec0 is an
+ * exact, brute-force scan anyway, so asking for every row and filtering by
+ * owner here costs no more than the old query and is never wrong.
+ */
+export function nearestForUser(
+  table: "vec_recipes" | "vec_context",
+  keyColumn: "recipe_id" | "chunk_id",
+  vector: Float32Array,
+  allowedIds: readonly number[],
+  k: number,
+): Array<{ id: number; distance: number }> {
+  if (allowedIds.length === 0 || k <= 0) return [];
+  const { total } = sqlite.prepare(`SELECT count(*) AS total FROM ${table}`).get() as {
+    total: number;
+  };
+  if (total === 0) return [];
+  if (total > VEC0_MAX_K) {
+    log.warn({ table, total, max: VEC0_MAX_K }, "vector table exceeds vec0 k limit; results may be incomplete");
+  }
+  const rows = sqlite
+    .prepare(
+      `SELECT ${keyColumn} AS id, distance
+       FROM ${table}
+       WHERE embedding MATCH ? AND k = ?
+       ORDER BY distance`,
+    )
+    .all(toBlob(vector), Math.min(total, VEC0_MAX_K)) as {
+    id: number | bigint;
+    distance: number;
+  }[];
+  const allowed = new Set(allowedIds);
+  return rows
+    .map((row) => ({ id: Number(row.id), distance: row.distance }))
+    .filter((row) => allowed.has(row.id))
+    .slice(0, k);
+}
+
 export interface SemanticHit {
   recipeId: number;
   /** Cosine distance; lower is more similar. */
@@ -162,13 +212,14 @@ export interface SemanticHit {
 }
 
 /**
- * Top-k nearest recipes to a free-text query.
+ * Top-k nearest of this user's recipes to a free-text query.
  *
  * `queryVector` lets a caller that has already embedded the text hand the
  * vector in. Two retrievals against the same request would otherwise run
  * MiniLM over identical input twice, and the embedding is the expensive half.
  */
 export async function semanticSearch(
+  userId: UserId,
   query: string,
   k = 10,
   queryVector?: Float32Array | null,
@@ -178,16 +229,15 @@ export async function semanticSearch(
   const vector = queryVector === undefined ? await embed(query) : queryVector;
   if (!vector) return [];
 
-  const rows = sqlite
-    .prepare(
-      `SELECT recipe_id AS recipeId, distance
-       FROM vec_recipes
-       WHERE embedding MATCH ? AND k = ?
-       ORDER BY distance`,
-    )
-    .all(toBlob(vector), k) as SemanticHit[];
-
-  return rows;
+  const mine = db
+    .select({ id: recipes.id })
+    .from(recipes)
+    .where(eq(recipes.userId, userId))
+    .all()
+    .map((row) => row.id);
+  return nearestForUser("vec_recipes", "recipe_id", vector, mine, k).map(
+    ({ id, distance }) => ({ recipeId: id, distance }),
+  );
 }
 
 /**
@@ -196,6 +246,7 @@ export async function semanticSearch(
  * exemplars rather than just the three most recently favourited dishes.
  */
 export async function similarFavorites(
+  userId: UserId,
   query: string,
   favorites: readonly Recipe[],
   k = 3,
@@ -203,7 +254,7 @@ export async function similarFavorites(
 ): Promise<Recipe[]> {
   if (favorites.length === 0) return [];
 
-  const hits = await semanticSearch(query, k * 4, queryVector);
+  const hits = await semanticSearch(userId, query, k * 4, queryVector);
   if (hits.length === 0) return favorites.slice(0, k);
 
   const favoriteIds = new Set(favorites.map((r) => r.id));

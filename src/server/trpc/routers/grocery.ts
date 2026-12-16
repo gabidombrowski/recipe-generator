@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { protectedProcedure, router } from "../init";
+import { type UserId } from "~/server/identity";
 import {
   checkedLineKeys,
   flaggedTags,
@@ -36,14 +37,14 @@ const weekInput = z.object({ weekStart: isoDateSchema.optional() }).default({});
  * forgetting `checkedKeys`, say) would show up only as an export that quietly
  * disagrees with the screen.
  */
-function listFor(weekStart?: string) {
-  const settings = getSettings();
-  const config = getDietaryConfig();
+function listFor(userId: UserId, weekStart?: string) {
+  const settings = getSettings(userId);
+  const config = getDietaryConfig(userId);
   const resolved =
     weekStart ?? weekStartFor(todayInTimezone(settings.timezone), settings.generationDay);
 
   // Each cook day buys for its own plates plus the leftover days it feeds.
-  const portions = weekPortions(resolved, getProfile(), settings);
+  const portions = weekPortions(userId, resolved, getProfile(userId), settings);
 
   return buildGroceryList({
     weekStart: resolved,
@@ -52,24 +53,24 @@ function listFor(weekStart?: string) {
     // un-planned stay in the table — deleting a user's plan because they
     // unticked a checkbox would be worse — but their food must not keep
     // appearing on the shopping list.
-    meals: getWeekMeals(resolved, settings.plannedMeals).map((meal) => ({
+    meals: getWeekMeals(userId, resolved, settings.plannedMeals).map((meal) => ({
       ...meal,
       servings: portions.get(slotKey(meal.date, meal.meal))?.total,
     })),
-    excluded: excludedLower(),
-    pantryStaples: listPantry(),
-    flaggedTags: flaggedTags(),
+    excluded: excludedLower(userId),
+    pantryStaples: listPantry(userId),
+    flaggedTags: flaggedTags(userId),
     dailyStaples: config.dailyStaples,
     mealShapes: config.mealShapes,
-    checkedKeys: checkedLineKeys(resolved),
-    uncheckedKeys: uncheckedLineKeys(resolved),
+    checkedKeys: checkedLineKeys(userId, resolved),
+    uncheckedKeys: uncheckedLineKeys(userId, resolved),
   });
 }
 
 export const groceryRouter = router({
   list: protectedProcedure
     .input(weekInput)
-    .query(({ input }) => listFor(input.weekStart)),
+    .query(({ ctx, input }) => listFor(ctx.userId, input.weekStart)),
 
   /**
    * The list as copyable text, in whichever format the settings ask for.
@@ -78,9 +79,9 @@ export const groceryRouter = router({
    * keeps the page down to a single button: the client copies what it is given
    * and only needs the format to label the control.
    */
-  copyText: protectedProcedure.input(weekInput).query(({ input }) => {
-    const format = getSettings().groceryCopyFormat;
-    const list = listFor(input.weekStart);
+  copyText: protectedProcedure.input(weekInput).query(({ ctx, input }) => {
+    const format = getSettings(ctx.userId).groceryCopyFormat;
+    const list = listFor(ctx.userId, input.weekStart);
     return {
       format,
       content: format === "markdown" ? groceryListToMarkdown(list) : groceryListToText(list),
@@ -95,15 +96,15 @@ export const groceryRouter = router({
         checked: z.boolean(),
       }),
     )
-    .mutation(({ input }) => {
-      setLineChecked(input.weekStart, input.key, input.checked);
+    .mutation(({ ctx, input }) => {
+      setLineChecked(ctx.userId, input.weekStart, input.key, input.checked);
       return { ok: true };
     }),
 
   clearChecks: protectedProcedure
     .input(z.object({ weekStart: isoDateSchema }))
-    .mutation(({ input }) => {
-      clearChecks(input.weekStart);
+    .mutation(({ ctx, input }) => {
+      clearChecks(ctx.userId, input.weekStart);
       return { ok: true };
     }),
 });

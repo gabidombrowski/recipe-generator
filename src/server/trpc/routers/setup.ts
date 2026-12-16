@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { protectedProcedure, router } from "../init";
+import { type UserId } from "~/server/identity";
 import {
   completeSetup,
   reopenSetup,
@@ -40,21 +41,23 @@ import {
  * partial write should not look like a deletion.
  */
 function writeMealShapes(
+  userId: UserId,
   shapes: z.infer<typeof wizardMealShapeSchema>[],
 ): void {
   if (shapes.length === 0) return;
 
-  const existing = listConstraints().filter(
+  const existing = listConstraints(userId).filter(
     (c) => c.constraint.kind === "meal_shape",
   );
   const touched = new Set(shapes.map((s) => s.mealType));
 
   for (const row of existing) {
     if (row.constraint.kind !== "meal_shape") continue;
-    if (touched.has(row.constraint.mealType)) removeConstraint(row.id);
+    if (touched.has(row.constraint.mealType)) removeConstraint(userId, row.id);
   }
 
   addConstraints(
+    userId,
     shapes.map((shape) => {
       const previous = existing.find(
         (row) =>
@@ -88,9 +91,9 @@ function writeMealShapes(
  * live numbers without duplicating the engine on the client.
  */
 export const setupRouter = router({
-  state: protectedProcedure.query(() => {
-    const profile = getProfile();
-    const settings = getSettings();
+  state: protectedProcedure.query(({ ctx }) => {
+    const profile = getProfile(ctx.userId);
+    const settings = getSettings(ctx.userId);
     const plan = computeMacroPlan(profile);
 
     return {
@@ -101,7 +104,7 @@ export const setupRouter = router({
       // surface `minMinutes` or the required closing-step phrases — those are
       // refinements, and round-tripping them through here would let the wizard
       // silently drop rules set in Kitchen.
-      mealShapes: getDietaryConfig().mealShapes.map((shape) => ({
+      mealShapes: getDietaryConfig(ctx.userId).mealShapes.map((shape) => ({
         mealType: shape.mealType,
         servings: shape.servings,
         maxMinutes: shape.maxMinutes,
@@ -118,9 +121,9 @@ export const setupRouter = router({
    * currently in the form and gets back the macro plan they would produce,
    * without saving anything. Keeps one implementation of the engine.
    */
-  preview: protectedProcedure.input(profileSchema).query(({ input }) => {
+  preview: protectedProcedure.input(profileSchema).query(({ ctx, input }) => {
     const plan = computeMacroPlan(input);
-    const meals = getSettings().meals;
+    const meals = getSettings(ctx.userId).meals;
     return {
       plan,
       formulas: formulaTrace(input, plan),
@@ -131,14 +134,14 @@ export const setupRouter = router({
 
   saveProfile: protectedProcedure
     .input(profileSchema)
-    .mutation(({ input }) => updateProfile(input)),
+    .mutation(({ ctx, input }) => updateProfile(ctx.userId, input)),
 
   saveSettings: protectedProcedure
     .input(settingsSchema)
-    .mutation(({ input }) => {
-      const saved = updateSettings(input);
+    .mutation(({ ctx, input }) => {
+      const saved = updateSettings(ctx.userId, input);
       // The generation day, time, or timezone may have moved.
-      refreshScheduler();
+      refreshScheduler(ctx.userId);
       return saved;
     }),
 
@@ -151,13 +154,13 @@ export const setupRouter = router({
         mealShapes: z.array(wizardMealShapeSchema).max(3).default([]),
       }),
     )
-    .mutation(({ input }) => {
-      updateProfile(input.profile);
-      updateSettings(input.settings);
-      writeMealShapes(input.mealShapes);
-      completeSetup();
-      refreshScheduler();
-      return { profile: getProfile(), settings: getSettings() };
+    .mutation(({ ctx, input }) => {
+      updateProfile(ctx.userId, input.profile);
+      updateSettings(ctx.userId, input.settings);
+      writeMealShapes(ctx.userId, input.mealShapes);
+      completeSetup(ctx.userId);
+      refreshScheduler(ctx.userId);
+      return { profile: getProfile(ctx.userId), settings: getSettings(ctx.userId) };
     }),
 
   /**
@@ -167,8 +170,8 @@ export const setupRouter = router({
    * seeds each step from what is stored. Wiping the profile here would make
    * "change one meal shape" cost you everything else you had entered.
    */
-  reopenWizard: protectedProcedure.mutation(() => {
-    reopenSetup();
+  reopenWizard: protectedProcedure.mutation(({ ctx }) => {
+    reopenSetup(ctx.userId);
     return { ok: true };
   }),
 });

@@ -45,15 +45,15 @@ export const kitchenRouter = router({
   // -------------------------------------------------------------------------
   // Exclusions
   // -------------------------------------------------------------------------
-  excluded: protectedProcedure.query(() => listExcluded()),
+  excluded: protectedProcedure.query(({ ctx }) => listExcluded(ctx.userId)),
 
   addExcluded: protectedProcedure
     .input(z.object({ name: z.string().min(1).max(120) }))
-    .mutation(({ input }) => addExcluded(input.name)),
+    .mutation(({ ctx, input }) => addExcluded(ctx.userId, input.name)),
 
   removeExcluded: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => removeExcluded(input.id)),
+    .mutation(({ ctx, input }) => removeExcluded(ctx.userId, input.id)),
 
   // -------------------------------------------------------------------------
   // Dietary constraints
@@ -62,17 +62,17 @@ export const kitchenRouter = router({
   // system prompt, so those are validated rather than trusted; the structured
   // kinds are validated by their zod schema.
   // -------------------------------------------------------------------------
-  constraints: protectedProcedure.query(() => listConstraints()),
+  constraints: protectedProcedure.query(({ ctx }) => listConstraints(ctx.userId)),
 
   addConstraint: protectedProcedure
     .input(constraintSchema)
-    .mutation(({ input }) => {
+    .mutation(({ ctx, input }) => {
       if (input.kind === "note") {
         const checked = validateGuidelineNote(input.text);
         if (!checked.ok) {
           throw new TRPCError({ code: "BAD_REQUEST", message: checked.reasons.join(" ") });
         }
-        return addConstraint({ kind: "note", text: checked.value });
+        return addConstraint(ctx.userId, { kind: "note", text: checked.value });
       }
 
       if (input.kind === "tag_cap") {
@@ -86,25 +86,25 @@ export const kitchenRouter = router({
             message: "A tag limit needs a per-recipe or per-week cap.",
           });
         }
-        return addConstraint({ ...input, tag: checked.value });
+        return addConstraint(ctx.userId, { ...input, tag: checked.value });
       }
 
-      return addConstraint(input);
+      return addConstraint(ctx.userId, input);
     }),
 
   setConstraintActive: protectedProcedure
     .input(z.object({ id: z.number().int().positive(), active: z.boolean() }))
-    .mutation(({ input }) => setConstraintActive(input.id, input.active)),
+    .mutation(({ ctx, input }) => setConstraintActive(ctx.userId, input.id, input.active)),
 
   removeConstraint: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => removeConstraint(input.id)),
+    .mutation(({ ctx, input }) => removeConstraint(ctx.userId, input.id)),
 
   // -------------------------------------------------------------------------
   // Tag vocabulary
   // -------------------------------------------------------------------------
-  ingredientTags: protectedProcedure.query(() => ({
-    tags: listIngredientTags(),
+  ingredientTags: protectedProcedure.query(({ ctx }) => ({
+    tags: listIngredientTags(ctx.userId),
     suggested: SUGGESTED_TAGS,
   })),
 
@@ -115,11 +115,11 @@ export const kitchenRouter = router({
         matchPatterns: z.array(z.string().min(2).max(60)).min(1),
       }),
     )
-    .mutation(({ input }) => addIngredientTag(input.name, input.matchPatterns)),
+    .mutation(({ ctx, input }) => addIngredientTag(ctx.userId, input.name, input.matchPatterns)),
 
   removeIngredientTag: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => removeIngredientTag(input.id)),
+    .mutation(({ ctx, input }) => removeIngredientTag(ctx.userId, input.id)),
 
   // -------------------------------------------------------------------------
   // Setup interview
@@ -131,7 +131,7 @@ export const kitchenRouter = router({
   proposeConstraints: protectedProcedure
     .input(z.object({ description: z.string().min(10).max(2000) }))
     .mutation(async ({ ctx, input }) => {
-      const ai = aiStatus();
+      const ai = aiStatus(ctx.userId);
       if (!ai.available) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
@@ -141,7 +141,7 @@ export const kitchenRouter = router({
 
       // Costs money like any other generation, so it shares the cap.
       const limit = rateLimit(
-        `extract:${ctx.session.user?.email ?? "unknown"}`,
+        `extract:${ctx.userId}`,
         RATE_LIMITS.generation,
       );
       if (!limit.ok) {
@@ -151,36 +151,36 @@ export const kitchenRouter = router({
         });
       }
 
-      return extractConstraints(input.description, listIngredientTags());
+      return extractConstraints(input.description, listIngredientTags(ctx.userId));
     }),
 
   acceptProposals: protectedProcedure
     .input(z.object({ constraints: z.array(constraintSchema).min(1).max(20) }))
-    .mutation(({ input }) => addConstraints(input.constraints)),
+    .mutation(({ ctx, input }) => addConstraints(ctx.userId, input.constraints)),
 
   // -------------------------------------------------------------------------
   // Pantry
   // -------------------------------------------------------------------------
-  pantry: protectedProcedure.query(() => listPantry()),
+  pantry: protectedProcedure.query(({ ctx }) => listPantry(ctx.userId)),
 
   setPantryOnHand: protectedProcedure
     .input(z.object({ id: z.number().int().positive(), onHand: z.boolean() }))
-    .mutation(({ input }) => setPantryOnHand(input.id, input.onHand)),
+    .mutation(({ ctx, input }) => setPantryOnHand(ctx.userId, input.id, input.onHand)),
 
   addPantryStaple: protectedProcedure
     .input(z.object({ name: z.string().min(1).max(120) }))
-    .mutation(({ input }) => addPantryStaple(input.name)),
+    .mutation(({ ctx, input }) => addPantryStaple(ctx.userId, input.name)),
 
   removePantryStaple: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => removePantryStaple(input.id)),
+    .mutation(({ ctx, input }) => removePantryStaple(ctx.userId, input.id)),
 
   // -------------------------------------------------------------------------
   // Leftovers
   // -------------------------------------------------------------------------
-  leftovers: protectedProcedure.query(() => {
-    const today = todayInTimezone(getSettings().timezone);
-    return listLeftovers().map((item) => {
+  leftovers: protectedProcedure.query(({ ctx }) => {
+    const today = todayInTimezone(getSettings(ctx.userId).timezone);
+    return listLeftovers(ctx.userId).map((item) => {
       const ageDays = daysBetween(item.cookedDate, today);
       return {
         ...item,
@@ -200,10 +200,11 @@ export const kitchenRouter = router({
         cookedDate: isoDateSchema.optional(),
       }),
     )
-    .mutation(({ input }) =>
+    .mutation(({ ctx, input }) =>
       storePortion(
+        ctx.userId,
         input.recipeName,
-        input.cookedDate ?? todayInTimezone(getSettings().timezone),
+        input.cookedDate ?? todayInTimezone(getSettings(ctx.userId).timezone),
         input.storage,
       ),
     ),
@@ -211,9 +212,9 @@ export const kitchenRouter = router({
   /** "Ate stored portion". */
   eatPortion: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => eatPortion(input.id)),
+    .mutation(({ ctx, input }) => eatPortion(ctx.userId, input.id)),
 
   discardLeftover: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
-    .mutation(({ input }) => discardLeftover(input.id)),
+    .mutation(({ ctx, input }) => discardLeftover(ctx.userId, input.id)),
 });

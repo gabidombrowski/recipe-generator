@@ -2,14 +2,15 @@ import NextAuth from "next-auth";
 import GitHub from "next-auth/providers/github";
 import { isSecureOrigin, sessionCookieName } from "./auth-cookie";
 import { resolveRedirect } from "./auth-redirect";
+import { allowedGitHubIds } from "./identity";
 
 /**
  * Authentication.
  *
- * This is a single-user app, and the auth model says so plainly: OAuth proves
- * *who* you are, and a one-entry allowlist decides whether that is the one
- * person allowed in. There is no user table, no roles and no invitations,
- * because there is no second user.
+ * OAuth proves *who* you are, and a short allowlist decides whether that is
+ * someone allowed in. There is no user table, no roles and no invitations:
+ * each allowed person's GitHub id is the key on every row they own (see
+ * `identity.ts` and `db/schema.ts`), and their data is created on first use.
  *
  * In the current deployment — a reverse proxy on a shared host — this
  * allowlist is the *only* gate, so it is written to stand alone. `infra/`
@@ -44,10 +45,7 @@ const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
  * Find yours with: curl -s https://api.github.com/users/<username> | jq .id
  */
 function allowlistedGitHubIds(): string[] {
-  return (process.env.ALLOWED_GITHUB_ID ?? "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean);
+  return allowedGitHubIds();
 }
 
 /**

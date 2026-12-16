@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "./index";
 import { recipes } from "./schema";
 import { countTags } from "~/lib/guidelines";
@@ -9,6 +9,7 @@ import {
   type RecipeBody,
   type RecipeSource,
 } from "~/lib/schemas";
+import { type UserId } from "~/server/identity";
 
 /**
  * Recipe persistence.
@@ -81,10 +82,14 @@ function toValues(body: RecipeBody, provenance: Provenance) {
   };
 }
 
-export function insertRecipe(body: RecipeBody, provenance: Provenance): Recipe {
+export function insertRecipe(
+  userId: UserId,
+  body: RecipeBody,
+  provenance: Provenance,
+): Recipe {
   const [row] = db
     .insert(recipes)
-    .values(toValues(body, provenance))
+    .values({ userId, ...toValues(body, provenance) })
     .returning()
     .all();
   return toRecipe(row!);
@@ -96,17 +101,23 @@ export function insertRecipe(body: RecipeBody, provenance: Provenance): Recipe {
  * reinvents an existing dish should not create a duplicate).
  */
 export function insertRecipeIfAbsent(
+  userId: UserId,
   body: RecipeBody,
   provenance: Provenance,
 ): { recipe: Recipe; created: boolean } {
   const existing = db.query.recipes
-    .findFirst({ where: eq(recipes.name, body.name) })
+    .findFirst({ where: and(eq(recipes.userId, userId), eq(recipes.name, body.name)) })
     .sync();
   if (existing) return { recipe: toRecipe(existing), created: false };
-  return { recipe: insertRecipe(body, provenance), created: true };
+  return { recipe: insertRecipe(userId, body, provenance), created: true };
 }
 
-export function updateRecipeBody(id: number, body: RecipeBody): Recipe {
+/** Null when the recipe does not exist or belongs to someone else. */
+export function updateRecipeBody(
+  userId: UserId,
+  id: number,
+  body: RecipeBody,
+): Recipe | null {
   // Editing changes the food, not where the recipe came from — so provenance
   // is destructured out rather than rewritten.
   const { source: _source, promptHash: _promptHash, modelString: _modelString, ...bodyValues } =
@@ -115,8 +126,8 @@ export function updateRecipeBody(id: number, body: RecipeBody): Recipe {
   const [row] = db
     .update(recipes)
     .set(bodyValues)
-    .where(eq(recipes.id, id))
+    .where(and(eq(recipes.id, id), eq(recipes.userId, userId)))
     .returning()
     .all();
-  return toRecipe(row!);
+  return row ? toRecipe(row) : null;
 }
