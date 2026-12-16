@@ -46,9 +46,9 @@ export default defineConfig({
       HOSTNAME: "127.0.0.1",
       DB_PATH: "./data/e2e.db",
       AUTH_SECRET: process.env.AUTH_SECRET ?? "e2e-secret-not-used-in-production",
-      // Never exercised: the suite mints its own session token rather than
-      // completing an OAuth round trip. It only has to be non-empty, since an
-      // empty allowlist is a hard deny.
+      // The suite mints its own session token rather than completing an OAuth
+      // round trip, but the allowlist is re-checked on every request, so the
+      // token's `sub` (see `global-setup.ts`) must be on it.
       ALLOWED_GITHUB_ID: "999999",
       AUTH_URL: `http://127.0.0.1:${PORT}`,
       // Keep the exporter off a port a parallel job might want.
