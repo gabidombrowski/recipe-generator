@@ -4,6 +4,8 @@ datasources:
   - name: Prometheus
     type: prometheus
     access: proxy
-    url: http://prometheus:9090
+    # Set per stack: the compose network name in docker-compose.yml, loopback
+    # in docker-compose.monitoring.yml, where everything shares the host.
+    url: ${PROMETHEUS_URL}
     isDefault: true
     editable: false

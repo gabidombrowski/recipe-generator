@@ -1,0 +1,63 @@
+# Monitoring next to the pm2 app: Prometheus, Grafana and the eval-metrics
+# file server, without moving the app itself into a container.
+#
+# This is what runs on the server today. `docker-compose.yml` is the
+# all-containers alternative (app, tunnel and these three together); both use
+# the same dashboards and alert rules from `observability/`.
+#
+# Host networking, because the app under pm2 binds its metrics exporter to
+# 127.0.0.1:9464, which a container on a bridge network cannot reach. Every
+# service here binds to loopback too, so nothing is reachable from outside
+# the server: view Grafana over an SSH tunnel (see docs/deployment.md).
+#
+# Ports are overridable from the server's .env in case one is already taken
+# by something else on the host.
+#
+#   docker compose -f docker-compose.monitoring.yml up -d
+
+name: recipe-generator-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=90d
+      - --web.listen-address=127.0.0.1:${PROMETHEUS_PORT:-9090}
+    volumes:
+      - ./observability/prometheus.host.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:latest
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: ${GRAFANA_PORT:-3001}
+      PROMETHEUS_URL: http://127.0.0.1:${PROMETHEUS_PORT:-9090}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+
+  # Serves the latest eval report in Prometheus format. The deploy job copies
+  # it here from the most recent successful eval run on main.
+  eval-metrics:
+    image: busybox:latest
+    restart: unless-stopped
+    network_mode: host
+    command: httpd -f -p 127.0.0.1:${EVAL_METRICS_PORT:-9466} -h /srv
+    volumes:
+      - ./observability/eval-metrics:/srv:ro
+
+volumes:
+  prometheus-data:
+  grafana-data:

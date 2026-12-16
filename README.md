@@ -13,7 +13,8 @@ constraints reliably enough to trust it on a Sunday morning while you're asleep.
 
 **[Try the interactive demo](https://digitallotusdev.com/recipe-generator)** — the
 full UI over recorded data: generation is a replay, and nothing you do there is
-saved.
+saved. The components are browsable on their own in
+**[Storybook](https://digitallotusdev.com/recipe-generator/storybook/)**.
 
 Built with Next.js (App Router), tRPC v11, Drizzle + SQLite, Auth.js v5, and the
 Anthropic API. Deployed as Next standalone output behind a reverse proxy under

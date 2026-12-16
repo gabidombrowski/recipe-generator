@@ -37,6 +37,8 @@ concurrency:
 permissions:
   contents: read
   packages: write
+  # To download the latest eval report for the monitoring stack.
+  actions: read
 
 jobs:
   deploy:
@@ -130,6 +132,83 @@ jobs:
             echo "app did not become healthy; check: pm2 logs recipe-generator"
             exit 1
 
+      # ---- Monitoring: Prometheus, Grafana and the eval feed, next to pm2 ----
+      #
+      # Runs after the app is deployed and healthy, so nothing here can hold
+      # the app back. See docker-compose.monitoring.yml.
+
+      # The newest eval report from main, so the pass-rate panel shows the
+      # latest real run. Unarmed runs (no API key) succeed without an
+      # artifact, so this walks back until one has it; if none does, the
+      # committed file ships as it is.
+      - name: Fetch the latest eval metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for run_id in $(gh run list --workflow evals.yml --branch main --status success \
+              --limit 10 --json databaseId --jq '.[].databaseId'); do
+            rm -rf /tmp/eval-report
+            if gh run download "$run_id" --pattern 'eval-report-*' --dir /tmp/eval-report 2>/dev/null; then
+              found=$(find /tmp/eval-report -name eval-metrics.prom | head -1)
+              if [ -n "$found" ]; then
+                cp "$found" observability/eval-metrics/eval-metrics.prom
+                echo "eval metrics from run $run_id"
+                exit 0
+              fi
+            fi
+          done
+          echo "::warning::No eval report artifact found on main; shipping the committed eval-metrics.prom"
+
+      - name: Bundle the monitoring config
+        run: |
+          mkdir -p monitoring
+          cp docker-compose.monitoring.yml monitoring/
+          cp -r observability monitoring/
+
+      - name: Copy the monitoring config
+        uses: burnett01/rsync-deployments@9.0.0
+        with:
+          switches: -az --omit-dir-times --no-perms
+          path: monitoring/
+          remote_path: ${{ secrets.APP_PATH }}/monitoring/
+          remote_host: ${{ secrets.SERVER_HOST }}
+          remote_user: ${{ secrets.SERVER_USER }}
+          remote_key: ${{ secrets.SERVER_SSH_KEY }}
+          remote_port: 22
+
+      # Skips with a warning, rather than failing, until the server is ready
+      # for it (Docker installed, GRAFANA_ADMIN_PASSWORD in .env). Once it is,
+      # a real failure to start fails the step.
+      - name: Start monitoring
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          script: |
+            set -euo pipefail
+            cd "${{ secrets.APP_PATH }}"
+            set -a
+            [ -f .env ] && . ./.env
+            set +a
+            cd monitoring
+
+            if ! command -v docker > /dev/null || ! docker info > /dev/null 2>&1; then
+              echo "::warning::Docker is not installed or not usable by this user; monitoring skipped. See docs/deployment.md."
+              exit 0
+            fi
+            if [ -z "${GRAFANA_ADMIN_PASSWORD:-}" ]; then
+              echo "::warning::GRAFANA_ADMIN_PASSWORD is not set in the server's .env; monitoring skipped."
+              exit 0
+            fi
+
+            docker compose -f docker-compose.monitoring.yml up -d --remove-orphans
+            # The configs are bind mounts, so a changed file does not recreate
+            # anything: restart to load new rules, scrape targets and dashboards.
+            docker compose -f docker-compose.monitoring.yml restart prometheus grafana
+            docker compose -f docker-compose.monitoring.yml ps
+
   demo:
     # The static UI demo served from the portfolio site. Fixtures are
     # re-recorded here on every deploy (synthetic by construction — see
@@ -158,6 +237,17 @@ jobs:
 
       - name: Build the demo
         run: npm run build:demo
+
+      # The component library, served beside the demo at
+      # /recipe-generator/storybook/. Inside the demo's output directory so the
+      # --delete below cannot remove it, and its asset paths are relative, so
+      # the sub-path needs no configuration.
+      - name: Build Storybook into the demo
+        run: |
+          npm run build:storybook
+          cp -r storybook-static demo/.next-demo/storybook
+        env:
+          STORYBOOK_DISABLE_TELEMETRY: "1"
 
       - name: Deploy the demo
         uses: burnett01/rsync-deployments@9.0.0
